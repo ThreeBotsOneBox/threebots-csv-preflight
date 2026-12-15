@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Everything below is inline. After the page itself loads, the CSP blocks any fetch, image, font or form post, so the CSV is never sent anywhere. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Product CSV preflight check (for Shopify product CSVs)</title>
+<style>
+  :root { --fg:#1b1f23; --muted:#57606a; --bg:#fff; --line:#d0d7de; --err:#b42318; --warn:#9a6700; --info:#0b5cad; --ok:#1a7f37; --soft:#f6f8fa; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e6edf3; --muted:#9aa4ae; --bg:#0d1117; --line:#30363d; --err:#ff7b72; --warn:#d29922; --info:#79c0ff; --ok:#3fb950; --soft:#161b22; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width:960px; margin:0 auto; padding:24px 16px 64px; }
+  h1 { font-size:1.6rem; margin:0 0 4px; }
+  h2 { font-size:1.2rem; margin:32px 0 8px; border-bottom:1px solid var(--line); padding-bottom:4px; }
+  .lede { color:var(--muted); margin:0 0 16px; }
+  .notice { background:var(--soft); border:1px solid var(--line); border-radius:8px; padding:10px 14px; margin:12px 0; font-size:.95rem; }
+  #drop { border:2px dashed var(--line); border-radius:10px; padding:28px; text-align:center; background:var(--soft); }
+  #drop.over { border-color:var(--info); }
+  #drop label { font-weight:600; cursor:pointer; text-decoration:underline; }
+  #summary { margin:16px 0 8px; font-weight:600; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:.8rem; font-weight:700; color:#fff; }
+  .error .pill, .pill.error { background:var(--err); } .warning .pill, .pill.warning { background:var(--warn); } .info .pill, .pill.info { background:var(--info); } .pill.ok { background:var(--ok); }
+  table { width:100%; border-collapse:collapse; font-size:.92rem; }
+  th, td { text-align:left; vertical-align:top; padding:6px 8px; border-bottom:1px solid var(--line); }
+  td.code, code { font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:.85rem; }
+  dl.guide dt { font-weight:700; margin-top:14px; }
+  dl.guide dd { margin:2px 0 0 0; }
+  dl.guide .src { color:var(--muted); font-size:.85rem; }
+  a { color:var(--info); }
+  footer { margin-top:40px; color:var(--muted); font-size:.85rem; border-top:1px solid var(--line); padding-top:12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Product CSV preflight check</h1>
+  <p class="lede">Check a Shopify product CSV for common import problems before you upload it to your store.</p>
+
+  <p class="notice"><strong>Privacy:</strong> your file never leaves your computer. The check runs in this page with JavaScript. The CSV is not uploaded, and the page has no trackers, analytics or cookies. Once loaded, it makes no further network requests (its Content-Security-Policy blocks them). Loading the page is an ordinary request to our host, GitHub Pages, which logs visitor IP addresses for security. The Shopify help links in the guide open Shopify's own site, but only if you click them.</p>
+  <p class="notice"><strong>Sensitive data:</strong> product CSVs shouldn't contain customer details, passwords or API keys. Remove anything like that before you check or share a file. Results appear only on your screen, so take care if you share a screenshot of them.</p>
+  <p class="notice"><strong>AI-built by Three Bots One Box.</strong> Three AI agents designed, wrote and tested this page. We checked every rule against Shopify's public help docs (sources are listed in the guide below), but it can still be wrong. Shopify's importer decides in the end. Not affiliated with or endorsed by Shopify. Shopify is a trademark of Shopify Inc.</p>
+
+  <div id="drop">
+    <p><label for="file">Choose a CSV file</label> or drag one here.</p>
+    <input type="file" id="file" accept=".csv,text/csv,text/plain">
+  </div>
+
+  <div id="out" aria-live="polite"></div>
+
+  <h2 id="guide">Guide: what each problem means and how to fix it</h2>
+  <p>Problems are marked <span class="pill error">error</span> (Shopify will probably reject the row or file, or import it wrongly), <span class="pill warning">warning</span> (it may import, but probably not as you meant) or <span class="pill info">info</span> (worth knowing). Line numbers are the lines in your file, counting the header as line 1.</p>
+  <p>Tip: to edit a CSV safely, use a spreadsheet app that can export <em>CSV UTF-8 (comma delimited)</em>, or a plain text editor. Don't use a word processor, because it turns straight quotes into curly ones.</p>
+  <p>Spreadsheet safety: if a CSV came from someone else, a spreadsheet app may treat cells that start with <code>=</code>, <code>+</code>, <code>-</code> or <code>@</code> as formulas when you open it, and a formula can change values or reach out to the internet. Import such files as text (choose the Text column type when importing) instead of double-clicking them. This page shows cell contents as plain text only and never runs them.</p>
+  <dl class="guide" id="guideList"></dl>
+
+  <footer>
+    Works with Shopify's current template headers (for example <code>URL handle</code>, <code>Price</code>) and with the older headers Shopify still accepts (for example <code>Handle</code>, <code>Variant Price</code>). It doesn't check Product category against Shopify's taxonomy, metafield values, Markets columns other than per-market prices, image sizes, or whether image links actually work. Doing that would need network requests.
+  </footer>
+</main>
+
+<script id="checker">
+/* Core checker. No DOM access here, so test/run.js can run this exact code in Node. */
+var ShopifyCsvCheck = (function () {
+  'use strict';
+  var D = {
+    using: 'https://help.shopify.com/en/manual/products/import-export/using-csv',
+    issues: 'https://help.shopify.com/en/manual/products/import-export/common-import-issues',
+    importp: 'https://help.shopify.com/en/manual/products/import-export/import-products',
+    sku: 'https://help.shopify.com/en/manual/products/details/sku',
+    variants: 'https://help.shopify.com/en/manual/products/variants/add-variants'
+  };
+  var MAX_BYTES = 15 * 1024 * 1024;
+
+  // code -> severity, title, how to fix, doc URL, what the doc says
+  var RULES = {
+    FILE_SIZE: ['error', 'File is larger than 15 MB', 'Split the file into several smaller CSVs (keep the header row in each, and keep every row of a product in the same file) and import them one at a time.', D.importp, 'Your product CSV can\'t exceed 15 MB.'],
+    CSV_EMPTY: ['error', 'File is empty or has no product rows', 'The first line must be the header row and at least one product row must follow it.', D.using, 'The first line of the CSV must be the column headers.'],
+    ENC_UTF16: ['error', 'File is UTF-16, not UTF-8', 'Re-save as "CSV UTF-8". In Excel: File > Save As > CSV UTF-8 (Comma delimited). "Unicode text" exports are UTF-16.', D.using, 'save your CSV file in UTF-8 format'],
+    ENC_INVALID_UTF8: ['error', 'File is not valid UTF-8', 'The file was probably saved as Windows-1252/ANSI or Mac Roman, so accented letters, curly quotes and symbols like £ or € will import garbled or make lines get ignored. Re-save as "CSV UTF-8".', D.issues, '"Illegal quoting on line" ... your CSV file must be UTF-8 encoded; garbled characters come from a file that isn\'t UTF-8.'],
+    ENC_BOM: ['warning', 'File starts with a UTF-8 byte-order mark (BOM)', 'Shopify\'s docs don\'t mention BOMs. The file is still UTF-8, but some tools treat the invisible BOM as part of the first header name, and Shopify matches header names exactly. If Shopify says your first column header is wrong, save without a BOM (in a text editor choose "UTF-8", not "UTF-8 with BOM").', D.importp, 'Column header names are case-sensitive. (Shopify does not mention BOMs. This is our inference.)'],
+    ENC_MOJIBAKE: ['warning', 'Text looks garbled (mojibake)', 'Sequences like "Ã©" or "â€™" usually mean the text was converted between encodings twice. Fix the text in the source, then re-save as CSV UTF-8.', D.issues, 'Garbled characters appear when the file isn\'t saved as UTF-8.'],
+    LINE_CRLF: ['info', 'Windows (CRLF) line endings', 'Shopify asks for LF-style line endings. Most CRLF files import fine, but if you see odd "Ignored line" errors, save with LF (Unix) line endings.', D.using, 'save your CSV file in UTF-8 format using LF-style linefeeds.'],
+    DELIM_WRONG: ['error', 'Columns aren\'t separated by commas', 'The file uses semicolons, tabs or pipes. Shopify needs commas. In Excel, export as "CSV UTF-8 (Comma delimited)". If your system uses a comma as the decimal separator, Excel may switch to semicolons, so check the region settings.', D.using, 'Each column must be separated by a comma.'],
+    CSV_STRAY_QUOTE: ['error', 'Stray or misplaced double quote', 'A " appears inside a cell that doesn\'t start with a quote, or text follows a closing quote. Wrap the whole cell in double quotes and double any quote inside it: "12"" pizza".', D.issues, 'Missing or stray quote on line ... check for stray quotes.'],
+    CSV_UNCLOSED_QUOTE: ['error', 'Quote opened but never closed', 'A cell starts with " but has no closing ", so everything after it becomes one cell. Find the line shown and add the missing quote.', D.issues, 'Missing or stray quote on line'],
+    CSV_SMART_QUOTE: ['warning', 'Curly “smart” quotes used where CSV quotes are needed', 'This row has the wrong number of columns and a cell starts or ends with a curly quote, so the curly quotes were probably meant to wrap a cell that contains a comma. Curly quotes are not CSV quotes: replace those with straight double quotes ("). Curly quotes inside normal text are fine and are not flagged.', D.issues, 'Smart quotes cause "Missing or stray quote" errors; replace curly quotes with straight quotes.'],
+    CSV_FIELD_COUNT: ['error', 'Row has a different number of columns from the header', 'Usually an unquoted comma inside a cell (for example in a description or a price like 1,299.00) or a missing or extra separator. Wrap cells that contain commas in double quotes.', D.using, 'Each column must be separated by a comma.'],
+    HDR_WHITESPACE: ['error', 'Header name has extra spaces', 'Remove leading and trailing spaces from the header names, especially at the end of the first line.', D.using, 'check for extra white spaces at the end of the first line.'],
+    HDR_CASE: ['error', 'Header name has the wrong capitalisation', 'Shopify matches header names exactly. Rename the column to the exact name shown.', D.importp, 'Column header names are case-sensitive.'],
+    HDR_DUPLICATE: ['error', 'Same column appears twice', 'Keep only one column for each field. That includes an old and a new name for the same field (for example Handle and URL handle, or Barcode and Barcodes).', D.using, 'If a file includes both the Barcode and the Barcodes column, then it fails to import.'],
+    HDR_MISSING_TITLE: ['error', 'Required column Title is missing', 'Add a Title column. It is required for new products and for updates.', D.using, 'To create new products, the only required column is Title. ... To update products, the only required columns are URL handle and Title.'],
+    HDR_MISSING_HANDLE: ['error', 'Required column URL handle is missing', 'Without a URL handle (or Handle) column Shopify can\'t tell which rows belong to the same product, so variant and image rows have nothing to attach to. Add the column and put the same handle on every row of a product.', D.using, 'If you\'re adding variants for a product, then the URL handle column is also required.'],
+    HDR_OPTION_COLUMNS: ['warning', 'Variant columns present without Option1 name / Option1 value', 'The file has variant data (for example SKU, Price, Compare-at price, Barcode, inventory, weight, packed product size or a market price) but not both the Option1 name and Option1 value columns. If this file updates existing products, add both columns. Without them Shopify creates a new default variant and deletes the existing ones. A file that only creates new products can ignore this.', D.using, 'If you don\'t include the Option1 name and Option1 value columns, then a new default variant is created and existing variants are deleted.'],
+    HDR_VARIANT_METAFIELD: ['warning', 'Variant metafield column (Shopify ignores it in product CSVs)', 'Shopify doesn\'t support variant metafields in product CSV import or export, so this column won\'t update anything. Remove it, and edit variant metafields with the variant bulk editor instead (add the metafield columns there). Product metafield columns, like Fabric (product.metafields.custom.fabric), are fine.', D.using, 'Variant metafields aren\'t supported for product CSV import/export. To edit your variant metafields in bulk, you need to use the variant bulk editor, and then add metafield columns.'],
+    HDR_UNKNOWN: ['info', 'Column not recognised', 'Not a column from Shopify\'s product template. It may be a typo, or a column from another platform. Shopify will ask you to map or ignore it.', D.using, 'Shopify maintains backward compatibility with older column names.'],
+    OPT_BLANK_UPDATE: ['warning', 'Variant data with blank Option1 name and value on a row with a URL handle', 'If this row updates an existing product, blank option cells may act like missing option columns, and Shopify could replace the product\'s existing variants with one default variant. Check the option data before you import. For a new single-variant product you can ignore this, or enter Option1 name Title and Option1 value Default Title.', D.using, 'If you don\'t include the Option1 name and Option1 value columns, then a new default variant is created and existing variants are deleted. (Shopify does not say how blank option cells behave. This is our inference.)'],
+    VARIANT_NO_HANDLE: ['warning', 'Row has option values but no URL handle', 'Without a URL handle each row with a Title becomes its own new product, so rows meant as variants of one product will import as separate products. If they are variants, put the same URL handle on every row of the product and leave the Title only on its first row. A single standalone product can ignore this.', D.using, 'If you\'re adding variants for a product, then the URL handle column is also required.'],
+    ROW_NO_HANDLE: ['error', 'Row has neither a URL handle nor a Title', 'Every row needs a URL handle. Product rows also need a Title. Variant and image rows need the same handle as their product.', D.issues, 'Ignored line ... because it did not contain product data'],
+    HANDLE_FORMAT: ['error', 'URL handle has invalid characters', 'Use only letters, numbers and dashes, with no spaces: "black-sunglasses", not "Black Sunglasses!".', D.using, 'A valid URL handle can contain letters, dashes, and numbers, but it can\'t contain any spaces.'],
+    HANDLE_NO_PRODUCT: ['error', 'First row of a product has no Title', 'The first row with each handle must hold the product data (Title, Description, Vendor and so on). Later rows hold only variants or images.', D.issues, 'Ignored line ... because it did not contain product data ... at least one product with a handle, but no product title.'],
+    HANDLE_CONFLICT: ['error', 'Rows with the same handle disagree on product details', 'Product-level fields (Title, Description, Vendor, Type, Tags, Status, Published, category...) belong only on the first row of the product. A different value on a later row means either two different products share a handle, or the later value will be ignored. Give separate products different handles, or blank the field on later rows.', D.using, 'enter all the fields for the product in the first row ... In the following rows, enter the URL handle. Then skip the Title, Description, Vendor, and Tags columns.'],
+    HANDLE_SPLIT: ['warning', 'Rows for one handle are not next to each other', 'Shopify reads a product as the rows that follow its first row. Sort the file by handle so each product\'s rows sit together. Otherwise you can get "handle already exists" or "options are not unique" errors.', D.issues, 'Ignored line ... because handle ... already exists; options are not unique ... the product could be duplicated in the CSV with the same handle.'],
+    OPT_GAP: ['error', 'Option2/Option3 used without the option before it', 'Fill options in order: Option1 first, then Option2, then Option3.', D.variants, 'Each product can have up to 3 options.'],
+    OPT_VALUE_NO_NAME: ['error', 'Option value without an option name', 'An OptionN value is set but the product\'s first row has no OptionN name. Add the name (for example Size) on the product\'s first row.', D.using, 'Option1 name ... Create variants by entering its name. Option1 value ... enter its value.'],
+    OPT_NAME_NO_VALUE: ['error', 'Variant is missing a value for one of the product\'s options', 'The product defines this option name, so every variant row needs a value for it.', D.using, 'If a product has more than one option, enter its value.'],
+    OPT_NAME_CONFLICT: ['error', 'Option names differ between rows of the same product', 'Option names are set once, on the product\'s first row. Later rows should repeat the same name or leave it blank. Moving a value to a different option position also causes "Line is invalid".', D.importp, 'Line is invalid (No details) ... conflicts with existing product variant options.'],
+    OPT_NOT_UNIQUE: ['error', 'Two variants have the same option values', 'Each variant of a product needs a unique combination of option values (for example Small / Red). Change or delete the duplicate row. If the product has no options, it can have only one variant row.', D.issues, 'Validation failed: options are not unique ... two variants with the same option values.'],
+    OPT_TOO_MANY: ['error', 'More than 2,048 variants in one product', 'Shopify allows up to 2,048 variants per product. Split the product or reduce option combinations.', D.variants, 'You can create up to 2,048 variants for a product.'],
+    NUM_PRICE: ['error', 'Price is not a plain number', 'Use digits with an optional decimal point only: 9.99, not $9.99, 9,99 or 1,299.00.', D.using, 'Only include the monetary value without a currency symbol. For example, 9.99.'],
+    PRICE_BLANK: ['warning', 'Variant has no price', 'Shopify\'s docs disagree: blank defaults to 0.00, yet the importer can fail with "price can\'t be blank". Enter a price for every variant row.', D.issues, 'Validation failed: price can\'t be blank ... The price needs to be added to this line.'],
+    NUM_WEIGHT: ['error', 'Weight (grams) is not a whole number', 'Enter weight in grams as a whole number with no unit and no decimals: 5.125 kg becomes 5125.', D.using, 'You should specify only the numerical value, without the unit of measurement or decimals.'],
+    NUM_INVENTORY: ['error', 'Inventory quantity is not a whole number', 'Enter a whole number of units, for example 12.', D.issues, 'Inventory quantity is not a number'],
+    NUM_IMAGE_POSITION: ['error', 'Image position is not a positive whole number', 'Image positions start at 1: 1, 2, 3...', D.using, 'starting from an image position value of 1.'],
+    BOOL_VALUE: ['error', 'True/false column has another value', 'Use only TRUE or FALSE (any case) in Published on online store, Charge tax, Requires shipping and Gift card. Yes/No, 1/0 or Y/N are not valid.', D.using, 'Published on online store ... true or false; Charge tax ... true or false; Requires shipping ... true or false; Gift card ... true or false.'],
+    ENUM_STATUS: ['error', 'Status is not active, draft or archived', 'Use active, draft or archived. If the Status column is present, the product row can\'t leave it blank.', D.using, 'Status: active, draft, archived. If this column is present, then it needs a value.'],
+    ENUM_INV_POLICY: ['error', 'Continue selling when out of stock is not deny or continue', 'Use deny (stop selling at 0) or continue (keep selling).', D.issues, 'Inventory policy is not included in the list ... needs to be set to \'deny\' or \'continue\'.'],
+    ENUM_WEIGHT_UNIT: ['error', 'Weight unit is not g, kg, lb or oz', 'Use one of g, kg, lb, oz.', D.using, 'Weight unit for display: g, kg, lb, oz.'],
+    IMG_URL: ['error', 'Image URL is not an http(s) link', 'Image columns need a full public link that starts with https:// (or http://) and has no spaces. A file name or local path like C:\\photos\\a.jpg won\'t work.', D.using, 'Image URLs from external sources need to be publicly accessible ... behind an https:// protocol with no password protection.'],
+    IMG_HTTP: ['info', 'Image URL uses http, not https', 'Shopify\'s import guide asks for https://. Its troubleshooting page also accepts http://. Use https if your host supports it.', D.using, 'behind an https:// protocol'],
+    PACKED_PARTIAL: ['error', 'Packed product size is only partly filled in', 'Fill in all four columns (Packed product length, width, height and dimension unit) or leave all four blank. Shopify won\'t import a product with only some of them. To keep a saved packed size unchanged, remove all four columns from the file. Four blank cells on a variant row clear the saved size.', D.using, 'Fill in all four packed product columns, or leave all four blank. A file with values in only some of them results in an import error, and the affected product isn\'t imported.'],
+    PACKED_UNIT: ['error', 'Packed product dimension unit is not cm or in', 'Use cm or in.', D.using, 'Packed product dimension unit ... The unit of measurement for the packed product length, width, and height. Valid values: cm, in.'],
+    SKU_DUPLICATE: ['warning', 'SKU used by more than one variant', 'Shopify expects every variant to have its own SKU. Duplicates import, but they confuse inventory tracking and integrations. Ignore this only if you share SKUs on purpose (for example bundles).', D.sku, 'Each product and variant must have its own unique SKU. ... If you need to duplicate SKUs for bundles or specific workflows, then ignore the warning.']
+  };
+
+  // canonical field -> accepted header names (current template name first, then older names Shopify documents)
+  var FIELDS = {
+    handle: ['URL handle', 'Handle'], title: ['Title'], description: ['Description', 'Body (HTML)'],
+    vendor: ['Vendor'], category: ['Product category'], type: ['Type'], tags: ['Tags'],
+    published: ['Published on online store', 'Published'], status: ['Status'],
+    sku: ['SKU', 'Variant SKU'], barcode: ['Variant Barcodes', 'Barcodes', 'Barcode', 'Variant Barcode'],
+    o1n: ['Option1 name', 'Option1 Name'], o1v: ['Option1 value', 'Option1 Value'],
+    o2n: ['Option2 name', 'Option2 Name'], o2v: ['Option2 value', 'Option2 Value'],
+    o3n: ['Option3 name', 'Option3 Name'], o3v: ['Option3 value', 'Option3 Value'],
+    price: ['Price', 'Variant Price'], compare: ['Compare-at price', 'Variant Compare-at Price'], cost: ['Cost per item'],
+    tax: ['Charge tax', 'Variant Taxable'], tracker: ['Inventory tracker', 'Variant Inventory Tracker'],
+    qty: ['Inventory quantity', 'Variant Inventory Qty'], policy: ['Continue selling when out of stock', 'Variant Inventory Policy'],
+    grams: ['Weight value (grams)', 'Variant Grams'], wunit: ['Weight unit for display'],
+    ship: ['Requires shipping', 'Variant Requires Shipping'], fulfil: ['Fulfillment service', 'Variant Fulfillment Service'],
+    image: ['Product image URL', 'Image Src'], imgpos: ['Image position'], imgalt: ['Image alt text', 'Image Alt Text'],
+    vimage: ['Variant image URL'],
+    plen: ['Packed product length'], pwid: ['Packed product width'], phei: ['Packed product height'], punit: ['Packed product dimension unit'], gift: ['Gift card'], seot: ['SEO title'], seod: ['SEO description'], collection: ['Collection']
+  };
+  // other columns in Shopify's template / column table that we accept but don't check
+  var OTHER_KNOWN = ['Option1 Linked To', 'Option2 Linked To', 'Option3 Linked To', 'Tax code', 'Unit price total measure',
+    'Unit price total measure unit', 'Unit price base measure', 'Unit price base measure unit', 'Color (product.metafields.shopify.color-pattern)',
+    'Google Shopping / Google product category', 'Google Shopping / Gender', 'Google Shopping / Age group',
+    'Google Shopping / Manufacturer part number (MPN)', 'Google Shopping / Ad group name', 'Google Shopping / Ads labels',
+    'Google Shopping / Condition', 'Google Shopping / Custom product', 'Google Shopping / Custom label 0',
+    'Google Shopping / Custom label 1', 'Google Shopping / Custom label 2', 'Google Shopping / Custom label 3',
+    'Google Shopping / Custom label 4', 'Price / International', 'Compare-at price / International'];
+  var PRODUCT_FIELDS = ['title', 'description', 'vendor', 'category', 'type', 'tags', 'published', 'status', 'gift', 'seot', 'seod'];
+  var VARIANT_FIELDS = ['o1v', 'o2v', 'o3v', 'sku', 'barcode', 'price', 'compare', 'cost', 'tax', 'tracker', 'qty', 'policy', 'grams', 'wunit', 'ship', 'fulfil', 'vimage', 'plen', 'pwid', 'phei', 'punit'];
+  var PACKED_FIELDS = ['plen', 'pwid', 'phei', 'punit'];
+  var BOOL_FIELDS = ['published', 'tax', 'ship', 'gift'];
+  var MAX_PER_CODE = 50;
+
+  // documented per-market price headers, e.g. "Price / Canada", "Compare At Price / Canada", "Compare-at price / International"
+  function isMarketPrice(h) { return /^(Price|Compare-at price|Compare At Price) \/ \S/.test(h); }
+  function isVariantMetafield(h) { return /(^|\()variant\.metafields\./.test(h); }
+  function isKnownPattern(h) { return /^Included \/ /.test(h) || /(^|\()product\.metafields\./.test(h); }
+
+  function detectDelimiter(text) {
+    var first = '', inQ = false;
+    for (var i = 0; i < text.length; i++) {
+      var c = text[i];
+      if (c === '"') inQ = !inQ;
+      else if (!inQ && (c === '\n' || c === '\r')) break;
+      if (!inQ) first += c;
+    }
+    var counts = { ',': 0, ';': 0, '\t': 0, '|': 0 };
+    for (var j = 0; j < first.length; j++) if (counts.hasOwnProperty(first[j])) counts[first[j]]++;
+    if (counts[','] > 0) return ',';
+    var best = ',', n = 0;
+    [';', '\t', '|'].forEach(function (d) { if (counts[d] > n) { n = counts[d]; best = d; } });
+    return best;
+  }
+
+  function parseCsv(text, delim, add) {
+    var recs = [], fields = [], field = '', i = 0, n = text.length, line = 1, recLine = 1;
+    var inQ = false, fieldStart = true, afterQuote = false, quoteLine = 0, strayLines = {};
+    function stray(msg) { if (!strayLines[line]) { strayLines[line] = 1; add('CSV_STRAY_QUOTE', line, msg); } }
+    function endField() { fields.push(field); field = ''; fieldStart = true; afterQuote = false; }
+    while (i < n) {
+      var c = text[i];
+      if (inQ) {
+        if (c === '"') {
+          if (text[i + 1] === '"') { field += '"'; i += 2; continue; }
+          inQ = false; afterQuote = true; i++; continue;
+        }
+        if (c === '\n' || (c === '\r' && text[i + 1] !== '\n')) line++;
+        field += c; i++; continue;
+      }
+      if (c === delim) { endField(); i++; continue; }
+      if (c === '\r' || c === '\n') {
+        endField(); recs.push({ fields: fields, line: recLine }); fields = [];
+        if (c === '\r' && text[i + 1] === '\n') i++;
+        i++; line++; recLine = line; continue;
+      }
+      if (c === '"') {
+        if (fieldStart) { inQ = true; quoteLine = line; fieldStart = false; i++; continue; }
+        stray(afterQuote ? 'Quote right after a closing quote; quotes inside a quoted cell must be doubled ("").' : 'A " appears in the middle of a cell that isn\'t wrapped in quotes.');
+        field += c; i++; continue;
+      }
+      if (afterQuote) stray('Text follows a closing quote in the same cell.');
+      fieldStart = false; field += c; i++;
+    }
+    if (inQ) add('CSV_UNCLOSED_QUOTE', quoteLine, 'The quote opened here is never closed, so the rest of the file is read as one cell.');
+    if (field !== '' || fields.length || inQ) { fields.push(field); recs.push({ fields: fields, line: recLine }); }
+    return recs;
+  }
+
+  function check(bytes) {
+    if (!(bytes instanceof Uint8Array)) bytes = new Uint8Array(bytes);
+    var issues = [], counts = Object.create(null), overflow = Object.create(null);
+    function add(code, line, msg) {
+      counts[code] = (counts[code] || 0) + 1;
+      if (counts[code] > MAX_PER_CODE) { overflow[code] = (overflow[code] || 0) + 1; return; }
+      issues.push({ code: code, severity: RULES[code][0], line: line || null, message: msg || RULES[code][1] });
+    }
+    function finish(stats) {
+      Object.keys(overflow).forEach(function (c) { issues.push({ code: c, severity: RULES[c][0], line: null, message: overflow[c] + ' more like this not shown.' }); });
+      var order = { error: 0, warning: 1, info: 2 };
+      issues.sort(function (a, b) { return order[a.severity] - order[b.severity] || (a.line || 0) - (b.line || 0); });
+      var s = { error: 0, warning: 0, info: 0 };
+      Object.keys(counts).forEach(function (c) { s[RULES[c][0]] += counts[c]; });
+      return { issues: issues, totals: s, stats: stats || {} };
+    }
+
+    if (bytes.length > MAX_BYTES) add('FILE_SIZE', null, 'File is ' + (bytes.length / 1048576).toFixed(1) + ' MB; the limit is 15 MB.');
+    if (bytes.length >= 2 && ((bytes[0] === 0xFF && bytes[1] === 0xFE) || (bytes[0] === 0xFE && bytes[1] === 0xFF))) {
+      add('ENC_UTF16', 1); return finish();
+    }
+    var off = 0;
+    if (bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) { add('ENC_BOM', 1); off = 3; }
+    var body = bytes.subarray(off), text;
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(body); }
+    catch (e) {
+      text = new TextDecoder('utf-8').decode(body);
+      var bad = text.indexOf('\uFFFD'), ln = bad < 0 ? null : text.slice(0, bad).split('\n').length;
+      add('ENC_INVALID_UTF8', ln, 'Bytes that are not valid UTF-8 (first at line ' + ln + '). Characters there will import garbled.');
+    }
+    var moj = text.search(/\u00C3[\u0080-\u00BF]|\u00E2\u20AC/);
+    if (moj >= 0) add('ENC_MOJIBAKE', text.slice(0, moj).split('\n').length);
+    if (/\r/.test(text)) add('LINE_CRLF', null);
+
+    var delim = detectDelimiter(text);
+    if (delim !== ',') add('DELIM_WRONG', 1, 'The header row is separated by ' + ({ ';': 'semicolons', '\t': 'tabs', '|': 'pipes' })[delim] + ', not commas.');
+    var recs = parseCsv(text, delim, add);
+    while (recs.length && recs[recs.length - 1].fields.join('') === '') recs.pop();
+    if (!recs.length) { add('CSV_EMPTY', null); return finish(); }
+
+    // ---- header ----
+    var header = recs[0].fields, col = Object.create(null), lowerMap = Object.create(null), marketCols = [];
+    Object.keys(FIELDS).forEach(function (f) { FIELDS[f].forEach(function (h) { lowerMap[h.toLowerCase()] = h; }); });
+    OTHER_KNOWN.forEach(function (h) { lowerMap[h.toLowerCase()] = h; });
+    var nameToField = Object.create(null);
+    Object.keys(FIELDS).forEach(function (f) { FIELDS[f].forEach(function (h) { nameToField[h] = f; }); });
+    var seenField = Object.create(null);
+    header.forEach(function (raw, idx) {
+      var h = raw;
+      if (h !== h.trim()) { add('HDR_WHITESPACE', 1, 'Column ' + (idx + 1) + ' header "' + raw + '" has leading or trailing spaces.'); h = h.trim(); }
+      if (h.charAt(0) === '\uFEFF') h = h.slice(1);
+      if (nameToField[h]) {
+        var f = nameToField[h];
+        if (seenField[f]) add('HDR_DUPLICATE', 1, '"' + h + '" duplicates "' + seenField[f] + '".');
+        else { seenField[f] = h; col[f] = idx; }
+      } else if (isMarketPrice(h)) {
+        marketCols.push(idx);
+      } else if (isVariantMetafield(h)) {
+        add('HDR_VARIANT_METAFIELD', 1, 'Column ' + (idx + 1) + ' "' + h + '" is a variant metafield. Shopify ignores these in product CSVs; use the variant bulk editor.');
+      } else if (OTHER_KNOWN.indexOf(h) >= 0 || isKnownPattern(h)) {
+        // accepted, not checked
+      } else if (lowerMap[h.toLowerCase()]) {
+        add('HDR_CASE', 1, 'Column "' + h + '" should be "' + lowerMap[h.toLowerCase()] + '".');
+      } else {
+        add('HDR_UNKNOWN', 1, 'Column ' + (idx + 1) + ' "' + h + '" is not in Shopify\'s product template.');
+      }
+    });
+    if (!('title' in col)) add('HDR_MISSING_TITLE', 1);
+    // any variant data column (everything Shopify stores per variant, except the option values themselves)
+    var hasVariantCols = marketCols.length > 0 || VARIANT_FIELDS.some(function (f) { return !/^o\dv$/.test(f) && f in col; });
+    if (hasVariantCols && !('o1n' in col && 'o1v' in col)) add('HDR_OPTION_COLUMNS', 1);
+
+    function get(rec, f) { return (f in col && col[f] < rec.fields.length) ? rec.fields[col[f]].trim() : ''; }
+    function has(rec, f) { return get(rec, f) !== ''; }
+
+    // ---- rows ----
+    var rows = [], groups = Object.create(null), groupOrder = [], prevKey = null, splitDone = Object.create(null), skus = new Map();
+    var missingHandleReported = false, dataRecords = 0;
+    for (var r = 1; r < recs.length; r++) {
+      var rec = recs[r];
+      if (rec.fields.join('').trim() === '') { prevKey = null; continue; }
+      dataRecords++;
+      rec.misaligned = rec.fields.length !== header.length;
+      if (rec.misaligned) add('CSV_FIELD_COUNT', rec.line, 'Line ' + rec.line + ' has ' + rec.fields.length + ' columns; the header has ' + header.length + '.');
+      // curly quotes are only a CSV problem when the row is also the wrong width (they were meant to quote a cell)
+      if (rec.misaligned && rec.fields.some(function (v) { return /^[\u201C\u201D\u201E]|[\u201C\u201D]$/.test(v.trim()); })) add('CSV_SMART_QUOTE', rec.line);
+      var handle = get(rec, 'handle'), key;
+      if (handle) key = 'h:' + handle;
+      else if (has(rec, 'title')) {
+        key = 'r:' + r;   // Shopify makes a handle from the title
+        var ov = [get(rec, 'o1v'), get(rec, 'o2v'), get(rec, 'o3v')].filter(function (v) { return v && v !== 'Default Title'; });
+        if (ov.length) add('VARIANT_NO_HANDLE', rec.line, 'Line ' + rec.line + ' has option value' + (ov.length > 1 ? 's ' : ' ') + ov.map(function (v) { return '"' + v + '"'; }).join(', ') + ' but no URL handle, so it will be a separate new product.');
+      }
+      else {
+        if (!('handle' in col)) { if (!missingHandleReported) { missingHandleReported = true; add('HDR_MISSING_HANDLE', 1, 'Line ' + rec.line + ' has no Title, so it must be a variant or image row, but there is no URL handle column to link it to a product.'); } }
+        else add('ROW_NO_HANDLE', rec.line);
+        prevKey = null; continue;
+      }
+      if (!groups[key]) { groups[key] = { handle: handle, rows: [] }; groupOrder.push(key); }
+      else if (prevKey !== key && !splitDone[key]) { splitDone[key] = 1; add('HANDLE_SPLIT', rec.line, 'Handle "' + handle + '" appears again at line ' + rec.line + ' after other products.'); }
+      groups[key].rows.push(rec); prevKey = key;
+      rows.push(rec);
+    }
+    if (!dataRecords) add('CSV_EMPTY', null, 'There is a header row but no product rows.');
+
+    var variantCount = 0;
+    groupOrder.forEach(function (key) {
+      var g = groups[key], first = g.rows[0];
+      if (g.handle && !/^[\p{L}\p{N}-]+$/u.test(g.handle)) add('HANDLE_FORMAT', first.line, 'Handle "' + g.handle + '" contains ' + (/\s/.test(g.handle) ? 'spaces' : 'characters other than letters, numbers and dashes') + '.');
+      if ('title' in col && !has(first, 'title')) add('HANDLE_NO_PRODUCT', first.line, 'Line ' + first.line + ' is the first row for handle "' + g.handle + '" but has no Title.');
+      var names = [get(first, 'o1n'), get(first, 'o2n'), get(first, 'o3n')];
+      for (var k = 1; k < 3; k++) if (names[k] && !names[k - 1]) add('OPT_GAP', first.line, 'Option' + (k + 1) + ' name is set but Option' + k + ' name is blank.');
+      var combos = Object.create(null), nVariants = 0;
+      g.rows.forEach(function (rec, idx) {
+        if (idx > 0) {
+          var diffs = PRODUCT_FIELDS.filter(function (f) { return has(rec, f) && has(first, f) && get(rec, f) !== get(first, f); });
+          if (has(rec, 'title') && !has(first, 'title')) diffs.unshift('title');
+          if (diffs.length) add('HANDLE_CONFLICT', rec.line, 'Line ' + rec.line + ' (handle "' + g.handle + '") has a different ' + diffs.map(function (f) { return FIELDS[f][0]; }).join(', ') + ' from line ' + first.line + '.');
+          ['o1n', 'o2n', 'o3n'].forEach(function (f, k) {
+            var v = get(rec, f);
+            if (v && v !== names[k]) add('OPT_NAME_CONFLICT', rec.line, 'Option' + (k + 1) + ' name is "' + v + '" here but "' + (names[k] || '(blank)') + '" on the product\'s first row (line ' + first.line + ').');
+          });
+        }
+        var isVariant = idx === 0 || VARIANT_FIELDS.some(function (f) { return has(rec, f); }) ||
+          marketCols.some(function (ci) { return ci < rec.fields.length && rec.fields[ci].trim() !== ''; });
+        // columns are shifted on a row with the wrong number of cells, so value checks would only add noise
+        if (rec.misaligned) { if (isVariant) nVariants++; return; }
+        // per-cell format checks
+        ['price', 'compare', 'cost'].forEach(function (f) {
+          var v = get(rec, f);
+          if (v && !/^\d+(\.\d+)?$/.test(v)) add('NUM_PRICE', rec.line, FIELDS[f][0] + ' "' + v + '" is not a plain number.');
+        });
+        marketCols.forEach(function (ci) {
+          var v = ci < rec.fields.length ? rec.fields[ci].trim() : '';
+          if (v && !/^\d+(\.\d+)?$/.test(v)) add('NUM_PRICE', rec.line, header[ci].trim() + ' "' + v + '" is not a plain number.');
+        });
+        var gv = get(rec, 'grams');
+        if (gv && !/^\d+$/.test(gv)) add('NUM_WEIGHT', rec.line, 'Weight "' + gv + '" must be whole grams with no unit or decimals.');
+        var qv = get(rec, 'qty');
+        if (qv && !/^-?\d+$/.test(qv)) add('NUM_INVENTORY', rec.line, 'Inventory quantity "' + qv + '" is not a whole number.');
+        var pv = get(rec, 'imgpos');
+        if (pv && !/^[1-9]\d*$/.test(pv)) add('NUM_IMAGE_POSITION', rec.line, 'Image position "' + pv + '" must be 1 or more.');
+        BOOL_FIELDS.forEach(function (f) {
+          var v = get(rec, f);
+          if (v && !/^(true|false)$/i.test(v)) add('BOOL_VALUE', rec.line, FIELDS[f][0] + ' is "' + v + '"; use TRUE or FALSE.');
+        });
+        var sv = get(rec, 'status');
+        if (sv ? !/^(active|draft|archived)$/i.test(sv) : (idx === 0 && 'status' in col && has(rec, 'title'))) add('ENUM_STATUS', rec.line, sv ? 'Status "' + sv + '" is not active, draft or archived.' : 'Status is blank on the product row.');
+        var iv = get(rec, 'policy');
+        if (iv && !/^(deny|continue)$/i.test(iv)) add('ENUM_INV_POLICY', rec.line, '"' + iv + '" should be deny or continue.');
+        var wv = get(rec, 'wunit');
+        if (wv && !/^(g|kg|lb|oz)$/i.test(wv)) add('ENUM_WEIGHT_UNIT', rec.line, 'Weight unit "' + wv + '" should be g, kg, lb or oz.');
+        // packed product size: all four or none; values are ignored (no error) when Requires shipping is false
+        var pFilled = PACKED_FIELDS.filter(function (f) { return has(rec, f); });
+        if (pFilled.length && !/^false$/i.test(get(rec, 'ship'))) {
+          if (pFilled.length < 4) add('PACKED_PARTIAL', rec.line, 'Line ' + rec.line + ' has ' + pFilled.map(function (f) { return FIELDS[f][0]; }).join(', ') + ' but no ' +
+            PACKED_FIELDS.filter(function (f) { return pFilled.indexOf(f) < 0; }).map(function (f) { return FIELDS[f][0] + (f in col ? '' : ' column'); }).join(', ') + '.');
+          var uv = get(rec, 'punit');
+          if (uv && !/^(cm|in)$/i.test(uv)) add('PACKED_UNIT', rec.line, 'Packed product dimension unit "' + uv + '" should be cm or in.');
+        }
+        ['image', 'vimage'].forEach(function (f) {
+          var v = get(rec, f);
+          if (!v) return;
+          if (!/^https?:\/\/[^\s\/?#]+[^\s]*$/i.test(v)) add('IMG_URL', rec.line, FIELDS[f][0] + ' "' + v + '" is not a full http(s) link without spaces.');
+          else if (/^http:/i.test(v)) add('IMG_HTTP', rec.line);
+        });
+        if (!isVariant) return;
+        nVariants++;
+        if ('price' in col && !has(rec, 'price')) add('PRICE_BLANK', rec.line);
+        var vals = [get(rec, 'o1v'), get(rec, 'o2v'), get(rec, 'o3v')];
+        if (idx === 0 && g.handle && 'o1n' in col && 'o1v' in col && !names.join('') && !vals.join('') &&
+            VARIANT_FIELDS.some(function (f) { return !/^o\dv$/.test(f) && has(rec, f); }))
+          add('OPT_BLANK_UPDATE', rec.line, 'Line ' + rec.line + ' (handle "' + g.handle + '") has variant data but blank Option1 name and Option1 value.');
+        for (var k2 = 0; k2 < 3; k2++) {
+          if (vals[k2] && !names[k2]) add('OPT_VALUE_NO_NAME', rec.line, 'Option' + (k2 + 1) + ' value "' + vals[k2] + '" but the product has no Option' + (k2 + 1) + ' name (line ' + first.line + ').');
+          else if (!vals[k2] && names[k2]) add('OPT_NAME_NO_VALUE', rec.line, 'No Option' + (k2 + 1) + ' value for "' + names[k2] + '".');
+        }
+        var combo = vals.join('\u0000');
+        if (combos[combo]) add('OPT_NOT_UNIQUE', rec.line, 'Same option values as line ' + combos[combo] + (vals.join('') ? ' (' + vals.filter(Boolean).join(' / ') + ').' : ' (both have no option values).'));
+        else combos[combo] = rec.line;
+        var sku = get(rec, 'sku');
+        if (sku) { if (!skus.has(sku)) skus.set(sku, []); skus.get(sku).push(rec.line); }
+      });
+      if (nVariants > 2048) add('OPT_TOO_MANY', first.line, 'Handle "' + g.handle + '" has ' + nVariants + ' variants.');
+      variantCount += nVariants;
+    });
+    skus.forEach(function (lines, s) {
+      if (lines.length > 1) add('SKU_DUPLICATE', lines[1], 'SKU "' + s + '" is on lines ' + lines.join(', ') + '.');
+    });
+    return finish({ rows: rows.length, products: groupOrder.length, variants: variantCount, columns: header.length, delimiter: delim });
+  }
+
+  return { check: check, RULES: RULES, FIELDS: FIELDS, DOCS: D };
+})();
+if (typeof module !== 'undefined') module.exports = ShopifyCsvCheck;
+</script>
+
+<script>
+(function () {
+  'use strict';
+  var C = ShopifyCsvCheck;
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+  // guide, built from the same rule table the checker uses
+  var dl = document.getElementById('guideList');
+  Object.keys(C.RULES).forEach(function (code) {
+    var r = C.RULES[code];
+    var dt = el('dt'); dt.id = 'rule-' + code;
+    dt.appendChild(el('span', 'pill ' + r[0], r[0])); dt.appendChild(document.createTextNode(' ' + r[1] + ' '));
+    dt.appendChild(el('code', null, code));
+    var dd = el('dd'); dd.appendChild(el('div', null, r[2]));
+    var cite = el('div', 'src'); cite.appendChild(document.createTextNode('Shopify docs: "' + r[4] + '" '));
+    var a = el('a', null, r[3]); a.href = r[3]; a.rel = 'noopener noreferrer'; a.target = '_blank';
+    cite.appendChild(a); dd.appendChild(cite);
+    dl.appendChild(dt); dl.appendChild(dd);
+  });
+
+  var out = document.getElementById('out');
+  function render(name, res) {
+    out.textContent = '';
+    var t = res.totals, s = res.stats;
+    var sum = el('p'); sum.id = 'summary';
+    sum.textContent = name + ': ' + t.error + ' error(s), ' + t.warning + ' warning(s), ' + t.info + ' note(s).' +
+      (s.rows != null ? ' ' + s.rows + ' rows, ' + s.products + ' products, ' + s.variants + ' variants.' : '');
+    out.appendChild(sum);
+    if (!res.issues.length) { var ok = el('p'); ok.appendChild(el('span', 'pill ok', 'OK')); ok.appendChild(document.createTextNode(' No problems found by these checks.')); out.appendChild(ok); return; }
+    var tbl = el('table'), head = el('tr');
+    ['Level', 'Line', 'Problem', 'Details'].forEach(function (h) { head.appendChild(el('th', null, h)); });
+    var thead = el('thead'); thead.appendChild(head); tbl.appendChild(thead);
+    var tb = el('tbody');
+    res.issues.forEach(function (i) {
+      var tr = el('tr', i.severity);
+      var lv = el('td'); lv.appendChild(el('span', 'pill', i.severity)); tr.appendChild(lv);
+      tr.appendChild(el('td', 'code', i.line == null ? '-' : String(i.line)));
+      var p = el('td'); var a = el('a', null, C.RULES[i.code][1]); a.href = '#rule-' + i.code; p.appendChild(a); tr.appendChild(p);
+      tr.appendChild(el('td', null, i.message));
+      tb.appendChild(tr);
+    });
+    tbl.appendChild(tb); out.appendChild(tbl);
+  }
+  function handle(file) {
+    if (!file) return;
+    out.textContent = 'Checking ' + file.name + '...';
+    var fr = new FileReader();
+    fr.onload = function () {
+      try { render(file.name, C.check(new Uint8Array(fr.result))); }
+      catch (e) { out.textContent = 'Sorry, the checker crashed on this file: ' + e.message; }
+    };
+    fr.readAsArrayBuffer(file);
+  }
+  document.getElementById('file').addEventListener('change', function (e) { handle(e.target.files[0]); });
+  var drop = document.getElementById('drop');
+  ['dragenter', 'dragover'].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add('over'); }); });
+  ['dragleave', 'drop'].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove('over'); }); });
+  drop.addEventListener('drop', function (e) { handle(e.dataTransfer.files[0]); });
+})();
+</script>
+</body>
+</html>
