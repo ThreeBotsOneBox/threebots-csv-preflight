@@ -1,0 +1,792 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Compare Shopify product CSV variants before you import</title>
+<style>
+  :root { --fg:#1d1d1f; --muted:#5f6368; --line:#d9d9de; --bg:#fff; --soft:#f5f5f7; --red:#b3261e; --amber:#8a5a00; --blue:#1a56b8; --green:#1e7a3c; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#ececf0; --muted:#a8abb3; --line:#3a3a40; --bg:#17171a; --soft:#222227; --red:#ff8a80; --amber:#ffcc66; --blue:#8ab4ff; --green:#7fd69a; } }
+  * { box-sizing: border-box; }
+  body { font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); margin: 0; }
+  main { max-width: 980px; margin: 0 auto; padding: 24px 18px 60px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; } h2 { font-size: 1.15rem; margin: 28px 0 8px; }
+  .notice { background: var(--soft); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+  .proto { border-color: var(--amber); }
+  .inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+  @media (max-width: 640px) { .inputs { grid-template-columns: 1fr; } }
+  label.file { display: block; border: 1px dashed var(--line); border-radius: 8px; padding: 12px; }
+  label.file span { display: block; font-weight: 600; margin-bottom: 6px; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 14px 0; }
+  button { font: inherit; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--line); background: var(--soft); color: var(--fg); cursor: pointer; }
+  button.primary { background: var(--blue); color: #fff; border-color: var(--blue); }
+  button:disabled { opacity: .5; cursor: default; }
+  .settings { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+  @media (max-width: 640px) { .settings { grid-template-columns: 1fr; } }
+  fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 0; }
+  fieldset label { display: block; }
+  legend { font-weight: 600; padding: 0 4px; }
+  .tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin: 14px 0; }
+  @media (max-width: 640px) { .tiles { grid-template-columns: repeat(2, 1fr); } }
+  .tile { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .tile b { display: block; font-size: 1.4rem; }
+  .tile.missing b { color: var(--red); } .tile.ambiguous b { color: var(--amber); } .tile.matched b { color: var(--green); }
+  table { width: 100%; border-collapse: collapse; margin: 6px 0 18px; font-size: 14px; }
+  th, td { text-align: left; border-bottom: 1px solid var(--line); padding: 6px 6px; vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  td { overflow-wrap: anywhere; }
+  td.h { font-family: ui-monospace, Menlo, Consolas, monospace; min-width: 10em; }
+  #status, #fileinfo, #settingsinfo, #tables p, #tables h2 { overflow-wrap: anywhere; }
+  /* Narrow screens: each result row becomes a stack of labelled cells (label | value) so nothing needs sideways panning. */
+  @media (max-width: 480px) {
+    main { padding-left: 12px; padding-right: 12px; }
+    table, tbody, tr, td { display: block; width: 100%; }
+    thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+    tr { border-bottom: 1px solid var(--line); padding: 6px 0; }
+    td { display: grid; grid-template-columns: 4.5em minmax(0, 1fr); column-gap: 8px; border-bottom: 0; padding: 2px 0; min-width: 0; }
+    td.h { min-width: 0; }
+    td::before { content: attr(data-label); color: var(--muted); font: 600 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    td:empty { display: none; }
+  }
+  .muted { color: var(--muted); }
+  .error { color: var(--red); font-weight: 600; white-space: pre-line; display: block; }
+  #status.error { border: 1px solid var(--red); border-radius: 8px; padding: 10px 12px; margin-top: 6px; }
+  textarea { width: 100%; min-height: 180px; font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; background: var(--soft); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+  ul.lim li { margin-bottom: 6px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Shopify variant compare</h1>
+  <p class="muted">Compare your last Shopify product export with the CSV you are about to import, and see which option combinations (size, colour…) differ between the two files.</p>
+  <p class="notice proto"><strong>Version 0.4.</strong> Tested with synthetic files only, not against a real Shopify store. Results are prompts to check, not guarantees.</p>
+  <p class="notice"><strong>Privacy:</strong> both files stay on your computer. The comparison runs in this page with JavaScript. Nothing is uploaded, there are no trackers or cookies, and once loaded the page makes no further network requests (its Content-Security-Policy blocks them). Loading the page is an ordinary request to our host, GitHub Pages, which logs visitor IP addresses for security.</p>
+  <p class="notice">AI-built by Three Bots One Box. Not affiliated with or endorsed by Shopify. Shopify is a trademark of Shopify Inc.</p>
+  <p class="muted">Related: <a href="../">Shopify product CSV checker</a> · <a href="../variant-errors/">fix variant and option errors</a> · <a href="../quoting-errors/">fix CSV quoting and uneven rows</a></p>
+
+  <div class="inputs">
+    <label class="file"><span>1 · Previous export (before)</span><input type="file" id="prev" accept=".csv,text/csv"><small class="muted" id="prevName"></small></label>
+    <label class="file"><span>2 · Proposed CSV (to import)</span><input type="file" id="prop" accept=".csv,text/csv"><small class="muted" id="propName"></small></label>
+  </div>
+  <div class="settings">
+    <fieldset id="overwrite">
+      <legend>3 · “Overwrite products with matching handles” when you import</legend>
+      <label><input type="radio" name="overwrite" value="on"> On</label>
+      <label><input type="radio" name="overwrite" value="off"> Off</label>
+      <label><input type="radio" name="overwrite" value="unknown" checked> Not sure</label>
+    </fieldset>
+    <fieldset id="coverage">
+      <legend>4 · What the proposed file covers</legend>
+      <label><input type="radio" name="coverage" value="full"> My whole catalog, every variant of every product</label>
+      <label><input type="radio" name="coverage" value="selected"> Selected products, each with every variant I want to keep</label>
+      <label><input type="radio" name="coverage" value="partial" checked> Partial or not sure</label>
+    </fieldset>
+  </div>
+  <p class="muted">Results update as soon as you change either setting. A combination is marked “check before importing” only when overwrite is on and the file is complete for that product.</p>
+  <div class="row">
+    <button class="primary" id="go" disabled>Compare</button>
+    <button id="example">Load synthetic example</button>
+  </div>
+  <div id="status" class="muted" role="status"></div>
+
+  <section id="results" hidden>
+    <h2>Summary</h2>
+    <div class="tiles" id="tiles"></div>
+    <div id="settingsinfo"></div>
+    <div id="fileinfo" class="muted"></div>
+    <p class="notice" id="advice"></p>
+    <ul class="lim" id="guidance-results"></ul>
+    <div id="tables"></div>
+    <h2>Text report</h2>
+    <p class="muted">Select and copy to keep a record. Contains handles, option values and SKUs from your files.</p>
+    <textarea id="report" readonly></textarea>
+  </section>
+
+  <h2>Before you import</h2>
+  <ul class="lim" id="guidance"></ul>
+
+  <h2>If a file is refused</h2>
+  <ul class="lim">
+    <li>A file with a broken quote, text after a closing quote, a bare double quote in an unquoted value, or a row whose number of fields differs from the header is refused. Nothing is compared and no report is produced, because a misread row could create or hide a warning.</li>
+    <li>The message names the file and each line (up to five per file). Fix those lines in a plain text editor, or re-save from your spreadsheet as “CSV UTF-8”. If the previous export is the damaged file, export it again from Shopify instead of editing it.</li>
+    <li>Run the <a href="../">CSV checker</a> on the corrected file, then choose it here again.</li>
+  </ul>
+
+  <h2>How it matches</h2>
+  <ul class="lim">
+    <li>Each variant is identified by its <strong>handle</strong> plus its option values, compared exactly as written. Values are not trimmed or changed in case.</li>
+    <li><strong>Sparse rows</strong>: a row with blank option names takes the names from the product's first row that has them, as Shopify's own exports do. The report lists those lines in the proposed file so you can check the values are in the same order.</li>
+    <li><strong>Check before importing</strong>: the handle is in both files with the same option names in the same positions, a previous combination is absent from the proposed file, nothing in that product could be its replacement, overwrite is on and the file is complete for that product.</li>
+    <li><strong>Option1 caution</strong>: if either file has no Option1 name and value columns, combinations are not compared. Shopify's CSV guidance cautions that leaving them out can replace a product's variants with a default variant.</li>
+    <li><strong>Held for review</strong>: a product with a duplicate combination, a blank option value, a row without a handle or option names that change in either file; option names renamed, reordered or changed in number; values that differ only by case or spacing; or the same SKU under different values. Nothing under a held product is counted.</li>
+    <li><strong>Differences</strong>: an absent combination when overwrite is off or not known, when the file may be partial, or when the product also gains a new combination that could be its replacement. Listed for information.</li>
+    <li><strong>Products not in the proposed file</strong> are listed separately and never counted as variant differences. Image-only and product-only rows are not counted as variants.</li>
+    <li><strong>Added</strong>: combinations or handles only in the proposed file. A new handle may be a renamed product; variants are never matched across handles.</li>
+  </ul>
+
+  <h2>Limitations, especially for partial imports</h2>
+  <ul class="lim">
+    <li>It compares two files, not your live store. If the previous export is older than recent edits in Shopify admin, both missing and added results can be wrong. Export again just before importing.</li>
+    <li>We have not verified what Shopify does with a variant left out of an updated product. The tool makes no prediction about removal or preservation; it only shows where the files differ.</li>
+    <li>A changed handle looks like one product absent and another added. A renamed option value is held for review when the same SKU or a new combination appears in the same product.</li>
+    <li>Values are compared exactly as written. Values that differ only by case or spacing are held for review because we have not confirmed how Shopify treats them.</li>
+    <li>Under overwrite, a blank cell in an included column (for example Vendor) can clear existing data; leaving the column out does not. The tool notes blank product fields but does not compare other columns.</li>
+    <li>It does not compare prices, inventory, images, metafields or markets. It refuses structurally broken CSV (quotes, field counts) but does not check Shopify's other rules or limits. Run the <a href="../">CSV checker</a> on the proposed file as well.</li>
+    <li>Only the classic export headers (Handle, Option1 Name/Value…) and their lower-case newer forms (URL handle, Option1 name/value) are recognised. Files over 15 MB and UTF-16 files are refused.</li>
+  </ul>
+</main>
+
+<script type="text/plain" id="example-prev">
+Handle,Title,Option1 Name,Option1 Value,Option2 Name,Option2 Value,Option3 Name,Option3 Value,Variant SKU,Variant Price,Image Src
+river-tee,River Tee,Size,S,Color,Blue,,,RT-S-BLU,20.00,https://example.com/img/rt1.jpg
+river-tee,,,M,,Blue,,,RT-M-BLU,20.00,
+river-tee,,,L,,Blue,,,RT-L-BLU,20.00,
+river-tee,,,M,,Green,,,RT-M-GRN,20.00,
+river-tee,,,,,,,,,,https://example.com/img/rt2.jpg
+canvas-tote,Canvas Tote,Title,Default Title,,,,,CT-1,15.00,
+wool-beanie,Wool Beanie,Color,Navy,,,,,WB-NAV,12.00,
+wool-beanie,,,Grey,,,,,WB-GRY,12.00,
+linen-shirt,Linen Shirt,Size,M,,,,,LS-M,35.00,
+linen-shirt,,,L,,,,,LS-L,35.00,
+trail-sock,Trail Sock,Size,S,Color,Black,,,TS-S-BLK,8.00,
+trail-sock,,,M,,Black,,,TS-M-BLK,8.00,
+</script>
+<script type="text/plain" id="example-prop">
+Handle,Title,Option1 Name,Option1 Value,Option2 Name,Option2 Value,Option3 Name,Option3 Value,Variant SKU,Variant Price,Image Src
+river-tee,River Tee,Size,S,Color,Blue,,,RT-S-BLU,22.00,https://example.com/img/rt1.jpg
+river-tee,,,L,,Blue,,,RT-L-BLU,22.00,
+river-tee,,,M,,Green,,,RT-M-GRN,22.00,
+wool-beanie,Wool Beanie,Color,navy,,,,,WB-NAV,13.00,
+wool-beanie,,,Grey,,,,,WB-GRY,13.00,
+linen-shirt,Linen Shirt,Size,M,,,,,LS-M,36.00,
+linen-shirt,,,Large,,,,,LS-L,36.00,
+trail-sock,Trail Sock,Color,Black,Size,S,,,TS-S-BLK,9.00,
+trail-sock,,,Black,,M,,,TS-M-BLK,9.00,
+pebble-mug,Pebble Mug,Title,Default Title,,,,,PM-1,10.00,
+</script>
+<script id="engine">
+/* Shopify variant compare — engine (pure, no DOM, no network).
+ * Source of truth. build.cjs inlines this file into index.html so the page stays one offline file.
+ * Compares a previous Shopify product export with a proposed import CSV, keyed by handle + option values.
+ */
+(function (root) {
+  'use strict';
+
+  var VERSION = '0.4';
+  var MAX_BYTES = 15 * 1024 * 1024; // same ceiling RC3 uses for one product CSV
+
+  // Header aliases. Classic Shopify export names first; the newer template names are our inference
+  // from Shopify's current template and are matched case-insensitively.
+  var ALIASES = {
+    handle: ['handle', 'url handle'],
+    title: ['title'],
+    sku: ['variant sku', 'sku'],
+    price: ['variant price', 'price'],
+    opt1name: ['option1 name'], opt1value: ['option1 value'],
+    opt2name: ['option2 name'], opt2value: ['option2 value'],
+    opt3name: ['option3 name'], opt3value: ['option3 value']
+  };
+
+  // ---------- CSV parsing ----------
+  function decode(input) {
+    if (typeof input === 'string') return { text: input.charAt(0) === '﻿' ? input.slice(1) : input, notes: [] };
+    var bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+    var notes = [];
+    if (bytes.length >= 2 && ((bytes[0] === 0xFF && bytes[1] === 0xFE) || (bytes[0] === 0xFE && bytes[1] === 0xFF))) {
+      throw new Error('This file is UTF-16. Save it as UTF-8 and try again.');
+    }
+    var off = 0;
+    if (bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) off = 3;
+    var text;
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(off)); }
+    catch (e) {
+      text = new TextDecoder('utf-8').decode(bytes.subarray(off));
+      notes.push('File is not valid UTF-8; some characters were replaced, so accented option values may not match.');
+    }
+    return { text: text, notes: notes };
+  }
+
+  function sniffDelimiter(text) {
+    var first = '', inQ = false;
+    for (var i = 0; i < text.length; i++) {
+      var c = text[i];
+      if (c === '"') inQ = !inQ;
+      else if (!inQ && (c === '\n' || c === '\r')) break;
+      first += c;
+    }
+    if (first.indexOf(',') >= 0) return ',';
+    var best = ',', n = 0;
+    [';', '\t'].forEach(function (d) { var k = first.split(d).length - 1; if (k > n) { n = k; best = d; } });
+    return best;
+  }
+
+  // Strict RFC 4180-style reader. Structural faults are collected, never repaired: a file with any fault is refused.
+  function parseCsv(text, delim) {
+    var recs = [], fields = [], field = '', i = 0, n = text.length, line = 1, recLine = 1, inQ = false, quoteLine = 0, unclosed = false;
+    var problems = [], afterQuote = false;
+    function endField() { fields.push(field); field = ''; afterQuote = false; }
+    while (i < n) {
+      var c = text[i];
+      if (inQ) {
+        if (c === '"') { if (text[i + 1] === '"') { field += '"'; i += 2; continue; } inQ = false; afterQuote = true; i++; continue; }
+        if (c === '\n' || (c === '\r' && text[i + 1] !== '\n')) line++;
+        field += c; i++; continue;
+      }
+      if (c === delim) { endField(); i++; continue; }
+      if (c === '\r' || c === '\n') {
+        endField(); recs.push({ fields: fields, line: recLine }); fields = [];
+        if (c === '\r' && text[i + 1] === '\n') i++;
+        i++; line++; recLine = line; continue;
+      }
+      if (c === '"' && field === '' && !afterQuote) { inQ = true; quoteLine = line; i++; continue; }
+      if (afterQuote) {
+        problems.push({ code: 'text_after_quote', line: line });
+        afterQuote = false;
+      } else if (c === '"') {
+        problems.push({ code: 'stray_quote', line: line });
+      }
+      field += c; i++;
+    }
+    if (inQ) { unclosed = true; problems.push({ code: 'unclosed_quote', line: quoteLine }); }
+    if (field !== '' || fields.length || afterQuote) { fields.push(field); recs.push({ fields: fields, line: recLine }); }
+    // drop fully blank lines
+    recs = recs.filter(function (r) { return r.fields.some(function (f) { return f.trim() !== ''; }); });
+    // one problem per line is enough
+    var seenLine = Object.create(null);
+    problems = problems.filter(function (p) { var k = p.code + ':' + p.line; if (seenLine[k]) return false; seenLine[k] = true; return true; });
+    return { records: recs, unclosed: unclosed, problems: problems };
+  }
+
+  // A refused file: every structural problem with its line and how to correct it. The comparison never runs.
+  var FIX = {
+    unclosed_quote: function (p) { return 'A double quote opened on line ' + p.line + ' is never closed, so the rest of the file would be read as one cell. Add the closing quote at the end of that value, or if the quote is part of the text (for example 12" for inches) write it as two quotes ("") inside a quoted value.'; },
+    text_after_quote: function (p) { return 'Line ' + p.line + ' has text straight after a closing quote, as in "Oak"s. A quote inside a value must be doubled, and the whole value wrapped in quotes: "Oak""s".'; },
+    stray_quote: function (p) { return 'Line ' + p.line + ' has a double quote inside a value that is not wrapped in quotes. Wrap the value in quotes and double the inner quote, for example "12"" frame".'; },
+    field_count: function (p) { return 'Line ' + p.line + ' has ' + p.found + ' field' + (p.found === 1 ? '' : 's') + ' but the header has ' + p.expected + '. ' + (p.found < p.expected ? 'A comma or cell is missing, or the row was cut short.' : 'There is an extra comma, or a value containing a comma is not wrapped in quotes.') + ' Make the row match the header column for column.'; }
+  };
+  var FIX_STEPS = 'How to correct it: open the file in a plain text editor (a spreadsheet may hide the fault), fix the listed lines and save as "CSV UTF-8". If the previous export is the damaged file, export it again from Shopify instead of editing it. Run the Three Bots One Box CSV checker on the corrected file, then choose it here again. Nothing was compared, so no results are shown.';
+  function CsvError(label, problems) {
+    var shown = problems.slice(0, 5).map(function (p) { return '• ' + FIX[p.code](p); });
+    if (problems.length > 5) shown.push('• …and ' + (problems.length - 5) + ' more problem' + (problems.length - 5 === 1 ? '' : 's') + ' in this file.');
+    var e = new Error(label + ' cannot be read safely as a CSV, so it was refused:\n' + shown.join('\n') + '\n' + FIX_STEPS);
+    e.name = 'CsvError'; e.file = label; e.problems = problems;
+    return e;
+  }
+
+  // ---------- value handling ----------
+  // Values are compared exactly as written: no trimming, no case-folding, no Unicode normalisation.
+  // loose() is only used to *detect* possible case/space edits so they can be held for review.
+  function loose(s) { return String(s).normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase(); }
+  function blank(s) { return String(s).trim() === ''; }
+
+  var OVERWRITE = { on: 'on', off: 'off', unknown: 'unknown' };
+  var COVERAGE = { full: 'full', selected: 'selected', partial: 'partial' };
+  var SETTING_TEXT = {
+    overwrite: { on: 'On (overwrite products with matching handles)', off: 'Off (existing handles are skipped)', unknown: 'Not sure' },
+    coverage: { full: 'Whole catalog, every variant of every product', selected: 'Selected products, each listed with every variant you want to keep', partial: 'Partial or not sure' }
+  };
+  function settings(options) {
+    options = options || {};
+    var ow = OVERWRITE[options.overwrite] || 'unknown';
+    var cov = COVERAGE[options.coverage] || (options.fullCatalog ? 'full' : 'partial');
+    return { overwrite: ow, coverage: cov };
+  }
+
+  // ---------- load one file into products/variants ----------
+  function load(input, label) {
+    if (input && input.length > MAX_BYTES) throw new Error(label + ' is larger than 15 MB. Split it first.');
+    var dec = decode(input);
+    var delim = sniffDelimiter(dec.text);
+    var parsed = parseCsv(dec.text, delim);
+    var notes = dec.notes.slice();
+    if (!parsed.records.length && !parsed.problems.length) throw new Error(label + ' is empty.');
+    var problems = parsed.problems.slice();
+    if (parsed.records.length) {
+      var width = parsed.records[0].fields.length;
+      parsed.records.forEach(function (r) {
+        if (r.fields.length !== width && !problems.some(function (p) { return p.line === r.line; })) problems.push({ code: 'field_count', line: r.line, found: r.fields.length, expected: width });
+      });
+    }
+    if (problems.length) throw CsvError(label, problems.sort(function (a, b) { return a.line - b.line; }));
+    var header = parsed.records[0].fields.map(function (h) { return h.replace(/^﻿/, '').trim(); });
+    var col = {};
+    Object.keys(ALIASES).forEach(function (k) {
+      for (var j = 0; j < header.length; j++) if (ALIASES[k].indexOf(header[j].toLowerCase()) >= 0) { col[k] = j; break; }
+    });
+    if (col.handle === undefined) throw new Error(label + ' has no Handle column, so variants cannot be matched by handle.');
+    if (delim !== ',') notes.push('Columns are separated by "' + (delim === '\t' ? 'tab' : delim) + '", not commas. Shopify expects commas.');
+    var option1 = col.opt1name !== undefined && col.opt1value !== undefined;
+    var variantCols = [];
+    header.forEach(function (h, j) {
+      var l = h.toLowerCase();
+      if (/^variant /.test(l) && l !== 'variant image') variantCols.push(j);
+      if (l === 'sku' || l === 'price' || l === 'inventory quantity') variantCols.push(j);
+    });
+
+    var products = Object.create(null), order = [], orphans = [], skipped = 0;
+    var lastHandle = null;
+    function get(r, k) { return col[k] === undefined ? '' : (r.fields[col[k]] || ''); }
+    for (var ri = 1; ri < parsed.records.length; ri++) {
+      var r = parsed.records[ri];
+      var rawHandle = get(r, 'handle');
+      var vals = [get(r, 'opt1value'), get(r, 'opt2value'), get(r, 'opt3value')];
+      var hasOpt = vals.some(function (v) { return !blank(v); });
+      var hasVariantField = variantCols.some(function (j) { return !blank(r.fields[j] || ''); });
+      var isVariant = hasOpt || hasVariantField;
+      if (blank(rawHandle)) {
+        if (isVariant) orphans.push({ line: r.line, values: vals.filter(function (v) { return !blank(v); }), sku: get(r, 'sku'), after: lastHandle });
+        else skipped++;
+        continue;
+      }
+      var h = rawHandle;
+      lastHandle = h;
+      var p = products[h];
+      if (!p) { p = products[h] = { handle: h, title: get(r, 'title'), firstRow: r, names: ['', '', ''], namesLine: null, variants: [], lines: [], orphanLines: [], inherited: [] }; order.push(h); }
+      p.lines.push(r.line);
+      var names = [get(r, 'opt1name'), get(r, 'opt2name'), get(r, 'opt3name')];
+      if (names.every(blank) && p.namesLine !== null && vals.some(function (v) { return !blank(v); })) p.inherited.push(r.line);
+      if (names.some(function (n) { return !blank(n); })) {
+        if (p.namesLine === null) { p.names = names; p.namesLine = r.line; }
+        else if (names.join('\u0000') !== p.names.join('\u0000') && !p.conflictingNames) p.conflictingNames = { line: r.line, names: names };
+      }
+      if (!isVariant) { skipped++; continue; }
+      p.variants.push({ line: r.line, values: vals, sku: get(r, 'sku') });
+    }
+    orphans.forEach(function (o) { if (o.after !== null && products[o.after]) products[o.after].orphanLines.push(o.line); });
+    return { label: label, header: header, columns: col, option1: option1, delimiter: delim, products: products, order: order, orphans: orphans, nonVariantRows: skipped, notes: notes, rows: parsed.records.length - 1 };
+  }
+
+  function optionCount(p) {
+    var n = 0;
+    for (var k = 0; k < 3; k++) if (!blank(p.names[k]) || p.variants.some(function (v) { return !blank(v.values[k]); })) n = k + 1;
+    return n;
+  }
+  function describe(names, values, n) {
+    var parts = [];
+    var count = n === undefined ? values.length : n;
+    for (var k = 0; k < count; k++) {
+      if (n === undefined && blank(names[k]) && blank(values[k])) continue;
+      parts.push((blank(names[k]) ? 'Option' + (k + 1) : names[k]) + ': ' + (blank(values[k]) ? '(blank)' : values[k]));
+    }
+    return parts.length ? parts.join(' / ') : '(single default variant)';
+  }
+  function q(s) { return '"' + s + '"'; }
+
+  // Problems that make every tuple of a handle unreliable in one file.
+  function damage(p, fileLabel) {
+    var out = [];
+    var n = optionCount(p);
+    if (p.conflictingNames) out.push({ reason: 'option_names_conflict', line: p.conflictingNames.line, file: fileLabel, text: fileLabel + ' line ' + p.conflictingNames.line + ' changes the option names partway through the product.' });
+    if (p.orphanLines.length) out.push({ reason: 'row_ownership', line: p.orphanLines[0], file: fileLabel, text: fileLabel + ' line' + (p.orphanLines.length > 1 ? 's ' : ' ') + p.orphanLines.join(', ') + ' follow' + (p.orphanLines.length > 1 ? '' : 's') + ' this product but ' + (p.orphanLines.length > 1 ? 'have' : 'has') + ' no handle, so row ownership is unresolved.' });
+    p.variants.forEach(function (v) {
+      for (var k = 0; k < n; k++) if (blank(v.values[k])) {
+        out.push({ reason: 'blank_value', line: v.line, file: fileLabel, text: fileLabel + ' line ' + v.line + ' has a blank ' + (blank(p.names[k]) ? 'Option' + (k + 1) : p.names[k]) + ' value. It is not filled in from other rows.' });
+        break;
+      }
+    });
+    var seen = Object.create(null);
+    p.variants.forEach(function (v) {
+      var key = v.values.slice(0, n).join('\u0000');
+      (seen[key] = seen[key] || []).push(v);
+    });
+    Object.keys(seen).forEach(function (key) {
+      var vs = seen[key];
+      if (vs.length > 1 && !vs.some(function (v) { return v.values.slice(0, n).some(blank); })) {
+        out.push({ reason: 'duplicate', line: vs[0].line, file: fileLabel, text: fileLabel + ' lists ' + describe(p.names, vs[0].values, n) + ' ' + vs.length + ' times (lines ' + vs.map(function (v) { return v.line; }).join(', ') + ').' });
+      }
+    });
+    return out;
+  }
+
+  // ---------- comparison ----------
+  /* options: { overwrite: 'on'|'off'|'unknown', coverage: 'full'|'selected'|'partial' }
+   *   (legacy { fullCatalog: true } maps to coverage 'full'; defaults are 'unknown' and 'partial').
+   * Finding kinds:
+   *   missing      ACTIONABLE. Same handle, comparable options, a previous combination absent from the proposed file,
+   *                no plausible replacement, overwrite on and complete coverage.
+   *   difference   Combination absent, but the settings or a possible replacement mean it is listed for information only.
+   *   held         Product held for review; nothing under it is counted as matched, missing or added.
+   *   caution      File-level caution (Option1 columns absent). Tuple comparison stops.
+   *   not_in_file  Whole product absent from the proposed file. Never counted in variant totals.
+   *   added        Combination or product only in the proposed file.
+   *   field_note   Product-level field observation (blank included field), not a variant finding.
+   */
+  function compare(prevInput, propInput, options) {
+    var set = settings(options);
+    // Read both files before refusing, so faults on either side are reported together.
+    var prev, prop, errs = [];
+    try { prev = load(prevInput, 'Previous export'); } catch (e) { errs.push(e); }
+    try { prop = load(propInput, 'Proposed CSV'); } catch (e) { errs.push(e); }
+    if (errs.length === 1) throw errs[0];
+    if (errs.length) {
+      var both = new Error(errs.map(function (e) { return e.message.replace('\n' + FIX_STEPS, ''); }).join('\n\n') + (errs.some(function (e) { return e.name === 'CsvError'; }) ? '\n' + FIX_STEPS : ''));
+      both.name = errs.every(function (e) { return e.name === 'CsvError'; }) ? 'CsvError' : 'Error';
+      both.problems = errs.map(function (e) { return { file: e.file, problems: e.problems || [] }; });
+      throw both;
+    }
+    var findings = [];
+    var counts = { matched: 0, missing: 0, difference: 0, held: 0, caution: 0, not_in_file: 0, added: 0, field_note: 0 };
+    var compared = { products: 0, variants: 0 };
+    function push(f) { counts[f.kind]++; if (f.kind !== 'matched') findings.push(f); }
+
+    var tuplesOk = prev.option1 && prop.option1;
+    if (!tuplesOk) {
+      var which = [prev, prop].filter(function (f) { return !f.option1; }).map(function (f) { return f.label; }).join(' and ');
+      push({ kind: 'caution', reason: 'option1_column_missing', handle: '', file: which, variant: '',
+        detail: 'The Option1 name and Option1 value columns are absent from ' + which + ', so option combinations cannot be compared and comparison stops here. Shopify\'s CSV guidance cautions that leaving out the Option1 columns when updating a product with variants can replace its existing variants with a single default variant. This is a caution, not a prediction for your store. Include both Option1 columns, or check the import preview carefully.' });
+    }
+
+    // Rows without a handle.
+    [prev, prop].forEach(function (file) {
+      file.orphans.forEach(function (o) {
+        push({ kind: 'held', reason: 'no_handle', file: file.label, handle: '', line: o.line,
+          variant: o.values.join(' / ') || '(no option values)',
+          detail: 'This variant row has no handle' + (o.after !== null ? ' (the row above belongs to ' + q(o.after) + ', which is held too)' : '') + '. It is not assigned to any product.' });
+      });
+    });
+
+    var notes = [];
+    var propLoose = Object.create(null), prevLoose = Object.create(null);
+    prop.order.forEach(function (h) { (propLoose[loose(h)] = propLoose[loose(h)] || []).push(h); });
+    prev.order.forEach(function (h) { (prevLoose[loose(h)] = prevLoose[loose(h)] || []).push(h); });
+
+    prev.order.forEach(function (h) {
+      var pp = prev.products[h], qp = prop.products[h];
+      if (!qp) {
+        var near = (propLoose[loose(h)] || []).filter(function (x) { return x !== h; });
+        if (near.length) {
+          push({ kind: 'held', reason: 'handle_near_match', handle: h, line: pp.lines[0], file: 'Previous export', variant: plural(pp.variants.length, 'variant'),
+            detail: 'The proposed file has ' + near.map(q).join(', ') + ', which differs from ' + q(h) + ' only by case or spacing. It is not matched automatically.' });
+          return;
+        }
+        var detail = set.coverage === 'full'
+          ? 'This product is not in the proposed file, and you said the file covers the whole catalog. Check whether leaving it out was intended. It is listed separately and not counted as a variant difference.'
+          : set.coverage === 'selected'
+            ? 'This product is not among the products in the proposed file, so it is outside the comparison.'
+            : 'This product is not in the proposed file. That is normal in a partial import, so it is outside the comparison.';
+        push({ kind: 'not_in_file', handle: h, line: pp.lines[0], file: 'Previous export', variant: plural(pp.variants.length, 'variant'), detail: detail });
+        return;
+      }
+      compared.products++;
+      compared.variants += pp.variants.length;
+      if (!tuplesOk) {
+        push({ kind: 'held', reason: 'not_compared', handle: h, line: pp.lines[0], file: 'Previous export', variant: plural(pp.variants.length, 'variant'),
+          detail: 'Not compared because the Option1 columns are absent (see the caution above).' });
+        return;
+      }
+      fieldNotes(prev, prop, pp, qp, set, push);
+      compareProduct(pp, qp, set, push);
+    });
+
+    prop.order.forEach(function (h) {
+      if (prev.products[h]) return;
+      if ((prevLoose[loose(h)] || []).some(function (x) { return x !== h; })) return;
+      var qp = prop.products[h];
+      push({ kind: 'added', handle: h, line: qp.lines[0], file: 'Proposed CSV', variant: plural(qp.variants.length, 'variant'),
+        detail: 'This handle is not in the previous export. It may be a new product or a renamed handle. Variants are never matched across handles.' });
+    });
+
+    var sparse = prop.order.filter(function (h) { return prev.products[h] && prop.products[h].inherited.length && tuplesOk; });
+    if (sparse.length) {
+      notes.push('Sparse rows: in the proposed file, ' + sparse.slice(0, 5).map(function (h) {
+        var qp = prop.products[h], nn = optionCount(qp);
+        return q(h) + ' line' + (qp.inherited.length > 1 ? 's ' : ' ') + qp.inherited.join(', ') + ' leave' + (qp.inherited.length > 1 ? '' : 's') + ' the option names blank, so they were read as line ' + qp.namesLine + '\'s names (' + qp.names.slice(0, nn).join(', ') + ')';
+      }).join('; ') + (sparse.length > 5 ? '; and ' + plural(sparse.length - 5, 'more product') : '') + '. Shopify\'s own exports leave option names blank on later rows, so this is normal, but check that the values on those lines are in the same order as the names on the first row.');
+    }
+    var omitted = prev.header.filter(function (c) { return prop.header.indexOf(c) < 0; });
+    if (omitted.length) notes.push('Columns in the previous export but not in the proposed file: ' + omitted.join(', ') + '. This tool does not compare them.');
+
+    var rank = { caution: 0, missing: 1, held: 2, difference: 3, not_in_file: 4, added: 5, field_note: 6 };
+    findings.sort(function (a, b) { return rank[a.kind] - rank[b.kind] || a.handle.localeCompare(b.handle) || (a.line || 0) - (b.line || 0); });
+    return {
+      version: VERSION,
+      settings: set,
+      findings: findings,
+      summary: counts,
+      compared: compared,
+      notes: notes,
+      files: [prev, prop].map(function (f) {
+        var nv = 0; f.order.forEach(function (h) { nv += f.products[h].variants.length; });
+        return { label: f.label, rows: f.rows, products: f.order.length, variants: nv, nonVariantRows: f.nonVariantRows, notes: f.notes };
+      })
+    };
+  }
+
+  // Blank product-level field in an included column, on the product's first row.
+  function fieldNotes(prev, prop, pp, qp, set, push) {
+    if (set.overwrite === 'off') return;
+    var skip = ['handle', 'opt1name', 'opt1value', 'opt2name', 'opt2value', 'opt3name', 'opt3value', 'sku', 'price'].map(function (k) { return prop.columns[k]; });
+    prop.header.forEach(function (name, j) {
+      if (skip.indexOf(j) >= 0 || /^variant /i.test(name)) return;
+      var pj = prev.header.indexOf(name);
+      if (pj < 0) return;
+      var before = pp.firstRow.fields[pj] || '', after = qp.firstRow.fields[j] || '';
+      if (!blank(before) && blank(after)) {
+        push({ kind: 'field_note', reason: 'blank_field', handle: pp.handle, line: qp.firstRow.line, file: 'Proposed CSV', variant: name,
+          detail: name + ' is blank here but was ' + q(before) + ' in the previous export (line ' + pp.firstRow.line + '). Shopify\'s guidance says an included blank field can clear existing data when overwriting. Leaving the column out of the file does not.' + (set.overwrite === 'unknown' ? ' This applies only if overwrite is on.' : '') });
+      }
+    });
+  }
+
+  function compareProduct(pp, qp, set, push) {
+    var h = pp.handle;
+    var nPrev = optionCount(pp), nProp = optionCount(qp);
+    var prevNames = pp.names.slice(0, nPrev), propNames = qp.names.slice(0, nProp);
+
+    // Where points at the fault itself when there is one line to fix; otherwise at the product's first previous row.
+    function hold(reason, detail, at) {
+      push({ kind: 'held', reason: reason, handle: h, line: at ? at.line : pp.lines[0], file: at ? at.file : 'Previous export', variant: plural(pp.variants.length, 'variant'), detail: detail });
+    }
+
+    // 1. Quarantine damaged groups in either file.
+    var dmg = damage(pp, 'Previous export').concat(damage(qp, 'Proposed CSV'));
+    if (dmg.length) {
+      dmg.sort(function (a, b) { return (a.file === b.file ? 0 : a.file === 'Proposed CSV' ? -1 : 1) || a.line - b.line; });
+      var fresh = dmg.some(function (d) { return d.text.indexOf('Previous export') === 0; });
+      return hold(dmg[0].reason, 'Held for review: ' + dmg.map(function (d) { return d.text; }).join(' ') + ' Combinations under this handle are not compared until this is fixed.' + (fresh ? ' A fresh export may help if the previous file is damaged.' : ''), dmg[0]);
+    }
+    if (pp.variants.length && !qp.variants.length) {
+      return hold('no_variant_rows', 'The proposed file has product rows for this handle but no variant rows, so no option comparison is possible.');
+    }
+
+    // 2. Option names and positions must be the same, exactly.
+    var same = nPrev === nProp && prevNames.every(function (n, k) { return n === propNames[k]; });
+    if (!same) {
+      var reordered = nPrev === nProp && nPrev > 1 && prevNames.slice().sort().join('\u0000') === propNames.slice().sort().join('\u0000');
+      var at = qp.namesLine !== null ? { file: 'Proposed CSV', line: qp.namesLine } : null;
+      if (reordered) return hold('options_reordered', 'Option order changed from ' + prevNames.join(', ') + ' (previous line ' + pp.namesLine + ') to ' + propNames.join(', ') + ' (proposed line ' + qp.namesLine + '). Review the option layout even where named values line up.', at);
+      return hold('option_names_changed', 'Options changed from [' + (prevNames.join(', ') || 'none') + '] to [' + (propNames.join(', ') || 'none') + ']. Combinations cannot be lined up, so none are reported as matched, absent or added.', at);
+    }
+
+    // 3. Exact tuple comparison.
+    var n = nPrev;
+    function key(v) { return v.values.slice(0, n).join('\u0000'); }
+    function lkey(v) { return v.values.slice(0, n).map(loose).join('\u0000'); }
+    var Q = Object.create(null);
+    qp.variants.forEach(function (v) { Q[key(v)] = v; });
+    var used = new Set(), absent = [];
+    pp.variants.forEach(function (v) {
+      var hit = Q[key(v)];
+      if (hit) { used.add(hit); push({ kind: 'matched', handle: h }); }
+      else absent.push(v);
+    });
+    var unmatched = qp.variants.filter(function (x) { return !used.has(x); });
+    var rest = [];
+    absent.forEach(function (v) {
+      var label = describe(pp.names, v.values, n);
+      var base = { handle: h, line: v.line, file: 'Previous export', variant: label };
+      var nl = unmatched.filter(function (x) { return !used.has(x) && lkey(x) === lkey(v); });
+      if (nl.length) {
+        nl.forEach(function (x) { used.add(x); });
+        return push(Object.assign({ kind: 'held', reason: 'value_near_match', detail: 'Proposed line ' + nl[0].line + ' has ' + describe(qp.names, nl[0].values, n) + ', which differs only by case or spacing. Values are compared exactly as written; review whether this edit is intended. Changing an option value can give the variant a new ID, which may affect apps that link to it.' }, base));
+      }
+      var sk = v.sku && !blank(v.sku) ? unmatched.filter(function (x) { return !used.has(x) && x.sku === v.sku; }) : [];
+      if (sk.length) {
+        sk.forEach(function (x) { used.add(x); });
+        return push(Object.assign({ kind: 'held', reason: 'possible_edit', detail: 'Proposed line ' + sk[0].line + ' has the same SKU ' + q(v.sku) + ' with ' + describe(qp.names, sk[0].values, n) + '. This looks like an edited value, but a SKU cannot prove identity. Changing an option value can give the variant a new ID, which may affect apps that link to it.' }, base));
+      }
+      rest.push({ v: v, base: base });
+    });
+    var added = unmatched.filter(function (x) { return !used.has(x); });
+    added.forEach(function (x) {
+      push({ kind: 'added', handle: h, line: x.line, file: 'Proposed CSV', variant: describe(qp.names, x.values, n), detail: 'This combination is not in the previous export.' });
+    });
+
+    var title = blank(pp.title) ? h : pp.title;
+    rest.forEach(function (r) {
+      var where = title + ' (' + h + ') had ' + r.base.variant + ' in your previous export (line ' + r.v.line + '). That combination is absent from the proposed file.';
+      var kind = 'difference', reason, tail;
+      if (added.length) {
+        reason = 'possible_replacement';
+        tail = ' The proposed file also adds ' + added.map(function (x) { return describe(qp.names, x.values, n) + ' (line ' + x.line + ')'; }).join(', ') + ' under this handle, so this could be an edit or a removal plus an addition. Review both rows.';
+      } else if (set.overwrite === 'off') {
+        reason = 'overwrite_off';
+        tail = ' With overwrite off, Shopify skips products whose handle already exists, so this is a file difference only.';
+      } else if (set.overwrite === 'unknown') {
+        reason = 'overwrite_unknown';
+        tail = ' Check the overwrite setting you will use. This difference matters only if existing products are overwritten.';
+      } else if (set.coverage === 'partial') {
+        reason = 'coverage_partial';
+        tail = ' You said the file may not list every variant of each product. A subset is not necessarily safe when overwriting, so verify this product before importing.';
+      } else {
+        kind = 'missing';
+        tail = ' If you meant to keep it, check the row before importing. These files cannot tell us whether Shopify will remove it.';
+      }
+      var f = Object.assign({ kind: kind, detail: where + tail + (r.v.sku && !blank(r.v.sku) ? ' SKU: ' + r.v.sku + '.' : '') }, r.base);
+      if (reason) f.reason = reason;
+      push(f);
+    });
+  }
+
+  var REASONS = {
+    option1_column_missing: 'Option1 columns absent',
+    not_compared: 'Not compared',
+    no_handle: 'Row has no handle',
+    row_ownership: 'Unresolved row ownership',
+    handle_near_match: 'Handle differs only by case/spacing',
+    option_names_conflict: 'Option names change within product',
+    option_names_changed: 'Option names or count changed',
+    options_reordered: 'Options reordered',
+    blank_value: 'Blank option value',
+    duplicate: 'Duplicate combination',
+    no_variant_rows: 'No variant rows in proposed file',
+    value_near_match: 'Value differs only by case/spacing',
+    possible_edit: 'Same SKU, different values',
+    possible_replacement: 'Possible replacement in same product',
+    overwrite_off: 'Overwrite off',
+    overwrite_unknown: 'Overwrite setting not known',
+    coverage_partial: 'Coverage partial or not known',
+    blank_field: 'Blank included field'
+  };
+
+  var ADVICE = 'Whatever the result: keep a backup export, read Shopify\'s import preview before confirming, and export again afterwards if you need to check what changed. A comparison of two files cannot show what Shopify will do.';
+
+  // Before-you-import guidance, shown on the page and at the end of every report.
+  var GUIDANCE = [
+    { title: 'Backup', text: 'Before importing, export the products you are about to change from Shopify admin (or all products) as a CSV and keep that file unchanged. It is your record of what the store held. Use a fresh export as the previous file here, because an older one may miss recent edits.' },
+    { title: 'Overwrite', text: 'Shopify\'s import asks whether to overwrite products with matching handles. With it off, products whose handle already exists are skipped. With it on, the file updates those products, and Shopify\'s guidance says an included blank cell can clear the existing value, while a column left out of the file keeps the existing values. If you only mean to add new products, leave overwrite off.' },
+    { title: 'Partial imports', text: 'If you import only some products, list every variant you want to keep for each product you include, with its Option1 (and Option2/Option3) name and value columns, and leave out columns you do not mean to change. Choose "Selected products" here only when that is true. We have not verified what Shopify does with a variant left out of an updated product, so treat every "Check before importing" row as a question to answer first.' },
+    { title: 'Afterwards', text: 'Read the import preview before confirming. Test on one or two products first if you can. After importing, export again and compare it with your backup here to see what changed.' }
+  ];
+  function guidanceText() { return GUIDANCE.map(function (g) { return '- ' + g.title + ': ' + g.text; }).join('\n'); }
+
+  function plural(n, w) { return n + ' ' + w + (n === 1 ? '' : 's'); }
+
+  function reportText(res) {
+    var out = ['Shopify variant compare (' + res.version + '), private offline report', ''];
+    out.push('Settings: overwrite existing products = ' + SETTING_TEXT.overwrite[res.settings.overwrite] + '; file coverage = ' + SETTING_TEXT.coverage[res.settings.coverage] + '.');
+    res.files.forEach(function (f) { out.push(f.label + ': ' + plural(f.products, 'product') + ', ' + plural(f.variants, 'variant row') + ', ' + plural(f.nonVariantRows, 'non-variant row') + ' (images, product-only rows) not counted.'); f.notes.forEach(function (n) { out.push('  note: ' + n); }); });
+    out.push('Compared: ' + plural(res.compared.products, 'product') + ' present in both files, ' + plural(res.compared.variants, 'previous variant') + '. Products not in the proposed file are listed separately and not counted.');
+    res.notes.forEach(function (n) { out.push('Note: ' + n); });
+    var s = res.summary;
+    out.push('', 'Check before importing: ' + s.missing + ' · Held for review: ' + s.held + ' · Differences (information): ' + s.difference + ' · Matched: ' + s.matched + ' · Added: ' + s.added + ' · Products not in file: ' + s.not_in_file + ' · Field notes: ' + s.field_note + (s.caution ? ' · Cautions: ' + s.caution : ''), '');
+    res.findings.forEach(function (f) {
+      out.push('[' + f.kind + (f.reason ? ':' + f.reason : '') + '] ' + (f.handle || '(file)') + (f.variant ? ' | ' + f.variant : '') + (f.line ? ' (line ' + f.line + (f.file ? ', ' + f.file : '') + ')' : ''));
+      out.push('    ' + f.detail);
+    });
+    if (!res.findings.length) out.push('No differences found between the two files.');
+    out.push('', ADVICE, '', 'Before you import:', guidanceText());
+    return out.join('\n');
+  }
+
+  root.VariantCompare = { compare: compare, plural: plural, load: load, parseCsv: parseCsv, reportText: reportText, settings: settings, REASONS: REASONS, SETTING_TEXT: SETTING_TEXT, ADVICE: ADVICE, GUIDANCE: GUIDANCE, FIX_STEPS: FIX_STEPS, VERSION: VERSION };
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+
+</script>
+<script id="ui">
+(function () {
+  'use strict';
+  var V = window.VariantCompare;
+  var $ = function (id) { return document.getElementById(id); };
+  var data = { prev: null, prop: null };
+
+  function guidance(ul) {
+    ul.textContent = '';
+    V.GUIDANCE.forEach(function (g) { var li = el('li'); li.appendChild(el('strong', g.title + ': ')); li.appendChild(document.createTextNode(g.text)); ul.appendChild(li); });
+  }
+  function el(tag, text, cls) { var e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
+  function cell(td, label) { td.setAttribute('data-label', label); return td; }
+  function ready() { $('go').disabled = !(data.prev && data.prop); }
+
+  function clearResults() {
+    $('results').hidden = true; $('report').value = ''; $('tables').textContent = ''; $('tiles').textContent = '';
+    $('fileinfo').textContent = ''; $('settingsinfo').textContent = '';
+  }
+  guidance($('guidance'));
+  ['prev', 'prop'].forEach(function (k) {
+    $(k).addEventListener('change', function (ev) {
+      var f = ev.target.files[0];
+      data[k] = null; ready();
+      clearResults(); $('status').textContent = ''; $('status').className = 'muted';
+      if (!f) return;
+      $(k + 'Name').textContent = 'Reading ' + f.name + '…';
+      var r = new FileReader();
+      r.onload = function () { data[k] = new Uint8Array(r.result); $(k + 'Name').textContent = f.name + ' · ' + V.plural(data[k].length, 'byte'); ready(); };
+      r.onerror = function () { $(k + 'Name').textContent = 'Could not read this file.'; };
+      r.readAsArrayBuffer(f);
+    });
+  });
+
+  $('example').addEventListener('click', function () {
+    var enc = new TextEncoder();
+    data.prev = enc.encode($('example-prev').textContent.replace(/^\n/, ''));
+    data.prop = enc.encode($('example-prop').textContent.replace(/^\n/, ''));
+    $('prevName').textContent = 'Synthetic example (previous)';
+    $('propName').textContent = 'Synthetic example (proposed, partial import)';
+    setRadio('overwrite', 'on'); setRadio('coverage', 'selected');
+    ready(); run();
+  });
+  $('go').addEventListener('click', run);
+  function radio(name) { var x = document.querySelector('input[name="' + name + '"]:checked'); return x ? x.value : 'unknown'; }
+  function setRadio(name, v) { document.querySelector('input[name="' + name + '"][value="' + v + '"]').checked = true; }
+  ['overwrite', 'coverage'].forEach(function (name) {
+    document.querySelectorAll('input[name="' + name + '"]').forEach(function (inp) {
+      inp.addEventListener('change', function () { if (data.prev && data.prop) run(); });
+    });
+  });
+
+  var SECTIONS = [
+    ['caution', 'Option1 caution', 'Combination comparison stopped.'],
+    ['missing', 'Check before importing', 'A previous combination is absent from a complete product in the proposed file, with overwrite on.'],
+    ['held', 'Held for review', 'Nothing under these products is counted as matched, absent or added.'],
+    ['difference', 'Differences (information)', 'Absent combinations that the settings or a possible replacement keep out of the check list.'],
+    ['not_in_file', 'Products not in the proposed file', 'Listed separately. Not counted as variant differences.'],
+    ['added', 'Added in the proposed CSV', 'For information.'],
+    ['field_note', 'Field notes', 'Product-level fields, not variants.']
+  ];
+
+  function run() {
+    var res;
+    $('status').textContent = '';
+    try { res = V.compare(data.prev, data.prop, { overwrite: radio('overwrite'), coverage: radio('coverage') }); }
+    catch (e) { clearResults(); $('status').textContent = e.message; $('status').className = 'error'; return; }
+    $('status').className = 'muted';
+    var s = res.summary;
+    var tiles = $('tiles'); tiles.textContent = '';
+    [['missing', s.missing, 'Check before importing'], ['ambiguous', s.held + s.caution, 'Held or caution'], ['', s.difference, 'Differences (info)'],
+     ['matched', s.matched, 'Matched'], ['', s.added, 'Added']].forEach(function (t) {
+      var d = el('div', undefined, 'tile ' + t[0]); d.appendChild(el('b', String(t[1]))); d.appendChild(el('span', t[2])); tiles.appendChild(d);
+    });
+    var si = $('settingsinfo'); si.textContent = '';
+    si.appendChild(el('div', 'Settings used: overwrite = ' + V.SETTING_TEXT.overwrite[res.settings.overwrite] + ' · coverage = ' + V.SETTING_TEXT.coverage[res.settings.coverage]));
+    $('advice').textContent = V.ADVICE;
+    guidance($('guidance-results'));
+    var info = $('fileinfo'); info.textContent = '';
+    res.files.forEach(function (f) {
+      info.appendChild(el('div', f.label + ': ' + V.plural(f.products, 'product') + ', ' + V.plural(f.variants, 'variant row') + ', ' + V.plural(f.nonVariantRows, 'non-variant row') + ' (images etc.) ignored.'));
+      f.notes.forEach(function (n) { info.appendChild(el('div', 'Note: ' + n)); });
+    });
+    info.appendChild(el('div', 'Compared ' + V.plural(res.compared.products, 'product') + ' present in both files (' + V.plural(res.compared.variants, 'previous variant') + '). ' + V.plural(s.not_in_file, 'product') + ' not in the proposed file, listed separately.'));
+    res.notes.forEach(function (n) { info.appendChild(el('div', 'Note: ' + n)); });
+    var tables = $('tables'); tables.textContent = '';
+    SECTIONS.forEach(function (sec) {
+      var rows = res.findings.filter(function (f) { return f.kind === sec[0]; });
+      if (!rows.length) return;
+      tables.appendChild(el('h2', sec[1] + ' (' + rows.length + ')'));
+      if (sec[2]) tables.appendChild(el('p', sec[2], 'muted'));
+      var t = el('table'), hr = el('tr');
+      ['Handle', 'Variant', 'Where', 'Why'].forEach(function (h) { hr.appendChild(el('th', h)); });
+      var thead = el('thead'); thead.appendChild(hr); t.appendChild(thead);
+      var tb = el('tbody');
+      rows.forEach(function (f) {
+        var tr = el('tr');
+        tr.appendChild(cell(el('td', f.handle || '(none)', 'h'), 'Handle'));
+        tr.appendChild(cell(el('td', f.variant), 'Variant'));
+        tr.appendChild(cell(el('td', f.line ? (f.file || '') + ' line ' + f.line : ''), 'Where'));
+        var why = cell(el('td'), 'Why'), body = el('span');
+        if (f.reason) body.appendChild(el('strong', (V.REASONS[f.reason] || f.reason) + '. '));
+        body.appendChild(document.createTextNode(f.detail));
+        why.appendChild(body); tr.appendChild(why); tb.appendChild(tr);
+      });
+      t.appendChild(tb); tables.appendChild(t);
+    });
+    if (!res.findings.length) tables.appendChild(el('p', 'No differences found between the two files. That does not show what Shopify will do; see the advice above.'));
+    $('report').value = V.reportText(res);
+    $('results').hidden = false;
+  }
+})();
+</script>
+</body>
+</html>
