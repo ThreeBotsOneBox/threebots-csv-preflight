@@ -40,7 +40,7 @@
   td.h { font-family: ui-monospace, Menlo, Consolas, monospace; min-width: 10em; }
   #status, #fileinfo, #settingsinfo, #tables p, #tables h2 { overflow-wrap: anywhere; }
   /* Narrow screens: each result row becomes a stack of labelled cells (label | value) so nothing needs sideways panning. */
-  @media (max-width: 480px) {
+  @media (max-width: 500px) {
     main { padding-left: 12px; padding-right: 12px; }
     table, tbody, tr, td { display: block; width: 100%; }
     thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
@@ -87,11 +87,13 @@
   <p class="muted">Results update as soon as you change either setting. A combination is marked “check before importing” only when overwrite is on and the file is complete for that product.</p>
   <div class="row">
     <button class="primary" id="go" disabled>Compare</button>
-    <button id="example">Load synthetic example</button>
+    <button id="example">Try synthetic example · Missing size</button>
+    <button id="reset">Reset</button>
   </div>
   <div id="status" class="muted" role="status"></div>
 
   <section id="results" hidden>
+    <p class="notice" id="demo" hidden><strong>Synthetic example · Missing size M</strong><br>The previous export includes a blue River Tee in size M. The proposed CSV has blue S and L only. Check whether you meant to leave out M before importing.</p>
     <h2>Summary</h2>
     <div class="tiles" id="tiles"></div>
     <div id="settingsinfo"></div>
@@ -694,27 +696,54 @@ pebble-mug,Pebble Mug,Title,Default Title,,,,,PM-1,10.00,
     $('results').hidden = true; $('report').value = ''; $('tables').textContent = ''; $('tiles').textContent = '';
     $('fileinfo').textContent = ''; $('settingsinfo').textContent = '';
   }
+  var exampleActive = false;
+  function reset(keep) {
+    exampleActive = false;
+    $('demo').hidden = true;
+    ['prev', 'prop'].forEach(function (k) {
+      if (k !== keep) $(k).value = '';
+      data[k] = null;
+      $(k + 'Name').textContent = '';
+    });
+    setRadio('overwrite', 'unknown'); setRadio('coverage', 'partial');
+    clearResults(); ready();
+    $('advice').textContent = ''; $('guidance-results').textContent = '';
+    $('status').textContent = ''; $('status').className = 'muted';
+  }
+  function canClear(action) {
+    return !($('prev').files.length || $('prop').files.length) ||
+      window.confirm(action + ' and clear your selected files and results? The files on disk will stay unchanged.');
+  }
+  $('reset').addEventListener('click', function () {
+    if (canClear('Reset')) reset();
+  });
   guidance($('guidance'));
   ['prev', 'prop'].forEach(function (k) {
     $(k).addEventListener('change', function (ev) {
       var f = ev.target.files[0];
+      if (exampleActive) reset(k);
+      $(k + 'Name').textContent = '';
       data[k] = null; ready();
       clearResults(); $('status').textContent = ''; $('status').className = 'muted';
       if (!f) return;
       $(k + 'Name').textContent = 'Reading ' + f.name + '…';
       var r = new FileReader();
-      r.onload = function () { data[k] = new Uint8Array(r.result); $(k + 'Name').textContent = f.name + ' · ' + V.plural(data[k].length, 'byte'); ready(); };
-      r.onerror = function () { $(k + 'Name').textContent = 'Could not read this file.'; };
+      r.onload = function () { if ($(k).files[0] !== f) return; data[k] = new Uint8Array(r.result); $(k + 'Name').textContent = f.name + ' · ' + V.plural(data[k].length, 'byte'); ready(); };
+      r.onerror = function () { if ($(k).files[0] !== f) return; $(k + 'Name').textContent = 'Could not read this file.'; };
       r.readAsArrayBuffer(f);
     });
   });
 
   $('example').addEventListener('click', function () {
+    if (!canClear('Load the synthetic example')) return;
+    reset();
+    exampleActive = true;
+    $('demo').hidden = false;
     var enc = new TextEncoder();
     data.prev = enc.encode($('example-prev').textContent.replace(/^\n/, ''));
     data.prop = enc.encode($('example-prop').textContent.replace(/^\n/, ''));
     $('prevName').textContent = 'Synthetic example (previous)';
-    $('propName').textContent = 'Synthetic example (proposed, partial import)';
+    $('propName').textContent = 'Synthetic example (proposed, complete for selected products)';
     setRadio('overwrite', 'on'); setRadio('coverage', 'selected');
     ready(); run();
   });
@@ -783,7 +812,7 @@ pebble-mug,Pebble Mug,Title,Default Title,,,,,PM-1,10.00,
       t.appendChild(tb); tables.appendChild(t);
     });
     if (!res.findings.length) tables.appendChild(el('p', 'No differences found between the two files. That does not show what Shopify will do; see the advice above.'));
-    $('report').value = V.reportText(res);
+    $('report').value = (exampleActive ? 'Synthetic example data\n' : '') + V.reportText(res);
     $('results').hidden = false;
   }
 })();
