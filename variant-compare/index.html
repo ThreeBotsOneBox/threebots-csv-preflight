@@ -64,7 +64,7 @@
 <main>
   <h1>Shopify variant compare</h1>
   <p class="muted">Compare your last Shopify product export with the CSV you are about to import, and see which option combinations (size, colour…) differ between the two files.</p>
-  <p class="notice proto"><strong>Version 0.4.</strong> Tested with synthetic files only, not against a real Shopify store. Results are prompts to check, not guarantees.</p>
+  <p class="notice proto"><strong>Version 0.5.</strong> Tested with synthetic files only, not against a real Shopify store. Results are prompts to check, not guarantees.</p>
   <p class="notice"><strong>Privacy:</strong> both files stay on your computer. The comparison runs in this page with JavaScript. Nothing is uploaded, there are no trackers or cookies, and once loaded the page makes no further network requests (its Content-Security-Policy blocks them). Loading the page is an ordinary request to our host, GitHub Pages, which logs visitor IP addresses for security.</p>
   <p class="notice">AI-built by Three Bots One Box. Not affiliated with or endorsed by Shopify. Shopify is a trademark of Shopify Inc.</p>
   <p class="muted">Related: <a href="../">Shopify product CSV checker</a> · <a href="../variant-errors/">fix variant and option errors</a> · <a href="../quoting-errors/">fix CSV quoting and uneven rows</a></p>
@@ -138,10 +138,10 @@
   <ul class="lim">
     <li>Each variant is identified by its <strong>handle</strong> plus its option values, compared exactly as written. Values are not trimmed or changed in case.</li>
     <li><strong>Sparse rows</strong>: a row with blank option names takes the names from the product's first row that has them, as Shopify's own exports do. The report lists those lines in the proposed file so you can check the values are in the same order.</li>
-    <li><strong>Check before importing</strong>: the handle is in both files with the same option names in the same positions, a previous combination is absent from the proposed file, nothing in that product could be its replacement, overwrite is on and the file is complete for that product.</li>
+    <li><strong>Check before importing</strong>: the handle is in both files with the same option names in the same positions, a previous combination is absent from the proposed file, overwrite is on and the file is complete for that product.</li>
     <li><strong>Option1 caution</strong>: if either file has no Option1 name and value columns, combinations are not compared. Shopify's CSV guidance cautions that leaving them out can replace a product's variants with a default variant.</li>
     <li><strong>Held for review</strong>: a product with a duplicate combination, a blank option value, a row without a handle or option names that change in either file; option names renamed, reordered or changed in number; values that differ only by case or spacing; or the same SKU under different values. Nothing under a held product is counted.</li>
-    <li><strong>Differences</strong>: an absent combination when overwrite is off or not known, when the file may be partial, or when the product also gains a new combination that could be its replacement. Listed for information.</li>
+    <li><strong>Differences</strong>: an absent combination when overwrite is off or not known, or when the file may be partial. Listed for information.</li>
     <li><strong>Products not in the proposed file</strong> are listed separately and never counted as variant differences. Image-only and product-only rows are not counted as variants.</li>
     <li><strong>Added</strong>: combinations or handles only in the proposed file. A new handle may be a renamed product; variants are never matched across handles.</li>
   </ul>
@@ -150,10 +150,10 @@
   <ul class="lim">
     <li>It compares two files, not your live store. If the previous export is older than recent edits in Shopify admin, both missing and added results can be wrong. Export again just before importing.</li>
     <li>We have not verified what Shopify does with a variant left out of an updated product. The tool makes no prediction about removal or preservation; it only shows where the files differ.</li>
-    <li>A changed handle looks like one product absent and another added. A renamed option value is held for review when the same SKU or a new combination appears in the same product.</li>
+    <li>A changed handle looks like one product absent and another added. A renamed option value is held for review when the same SKU appears in the same product.</li>
     <li>Values are compared exactly as written. Values that differ only by case or spacing are held for review because we have not confirmed how Shopify treats them.</li>
-    <li>Under overwrite, a blank cell in an included column (for example Vendor) can clear existing data; leaving the column out does not. The tool notes blank product fields but does not compare other columns.</li>
-    <li>It does not compare prices, inventory, images, metafields or markets. It refuses structurally broken CSV (quotes, field counts) but does not check Shopify's other rules or limits. Run the <a href="../">CSV checker</a> on the proposed file as well.</li>
+    <li>Under overwrite, a blank cell in an included column (for example Vendor) can clear existing data; leaving the column out does not. The tool notes blank product fields.</li>
+    <li>On matched rows, Changed fields lists differences in SKU, price, inventory quantity, tracker and policy when both files include the column. Values are compared as text, including blanks and formatting. The tool does not compare images, metafields or markets. It refuses structurally broken CSV (quotes, field counts) but does not check Shopify's other rules or limits. Run the <a href="../">CSV checker</a> on the proposed file as well.</li>
     <li>Only the classic export headers (Handle, Option1 Name/Value…) and their lower-case newer forms (URL handle, Option1 name/value) are recognised. Files over 15 MB and UTF-16 files are refused.</li>
   </ul>
 </main>
@@ -194,7 +194,7 @@ pebble-mug,Pebble Mug,Title,Default Title,,,,,PM-1,10.00,
 (function (root) {
   'use strict';
 
-  var VERSION = '0.4';
+  var VERSION = '0.5';
   var MAX_BYTES = 15 * 1024 * 1024; // same ceiling RC3 uses for one product CSV
 
   // Header aliases. Classic Shopify export names first; the newer template names are our inference
@@ -204,10 +204,17 @@ pebble-mug,Pebble Mug,Title,Default Title,,,,,PM-1,10.00,
     title: ['title'],
     sku: ['variant sku', 'sku'],
     price: ['variant price', 'price'],
+    quantity: ['inventory quantity', 'inventory qty', 'variant inventory qty', 'variant inventory quantity'],
+    tracker: ['inventory tracker', 'variant inventory tracker'],
+    policy: ['continue selling when out of stock', 'inventory policy', 'variant inventory policy'],
     opt1name: ['option1 name'], opt1value: ['option1 value'],
     opt2name: ['option2 name'], opt2value: ['option2 value'],
     opt3name: ['option3 name'], opt3value: ['option3 value']
   };
+
+  var variantFields = { sku: 'SKU', price: 'Price', quantity: 'Inventory quantity',
+    tracker: 'Inventory tracker', policy: 'Inventory policy' };
+  var fieldKeys = Object.keys(variantFields);
 
   // ---------- CSV parsing ----------
   function decode(input) {
@@ -342,7 +349,7 @@ pebble-mug,Pebble Mug,Title,Default Title,,,,,PM-1,10.00,
     header.forEach(function (h, j) {
       var l = h.toLowerCase();
       if (/^variant /.test(l) && l !== 'variant image') variantCols.push(j);
-      if (l === 'sku' || l === 'price' || l === 'inventory quantity') variantCols.push(j);
+      if (fieldKeys.some(function (k) { return col[k] === j; })) variantCols.push(j);
     });
 
     var products = Object.create(null), order = [], orphans = [], skipped = 0;
@@ -372,7 +379,7 @@ pebble-mug,Pebble Mug,Title,Default Title,,,,,PM-1,10.00,
         else if (names.join('\u0000') !== p.names.join('\u0000') && !p.conflictingNames) p.conflictingNames = { line: r.line, names: names };
       }
       if (!isVariant) { skipped++; continue; }
-      p.variants.push({ line: r.line, values: vals, sku: get(r, 'sku') });
+      p.variants.push({ line: r.line, fields: r.fields, values: vals, sku: get(r, 'sku') });
     }
     orphans.forEach(function (o) { if (o.after !== null && products[o.after]) products[o.after].orphanLines.push(o.line); });
     return { label: label, header: header, columns: col, option1: option1, delimiter: delim, products: products, order: order, orphans: orphans, nonVariantRows: skipped, notes: notes, rows: parsed.records.length - 1 };
@@ -425,13 +432,13 @@ pebble-mug,Pebble Mug,Title,Default Title,,,,,PM-1,10.00,
    *   (legacy { fullCatalog: true } maps to coverage 'full'; defaults are 'unknown' and 'partial').
    * Finding kinds:
    *   missing      ACTIONABLE. Same handle, comparable options, a previous combination absent from the proposed file,
-   *                no plausible replacement, overwrite on and complete coverage.
-   *   difference   Combination absent, but the settings or a possible replacement mean it is listed for information only.
+   *                overwrite on and complete coverage.
+   *   difference   Combination absent, but the settings mean it is listed for information only.
    *   held         Product held for review; nothing under it is counted as matched, missing or added.
    *   caution      File-level caution (Option1 columns absent). Tuple comparison stops.
    *   not_in_file  Whole product absent from the proposed file. Never counted in variant totals.
    *   added        Combination or product only in the proposed file.
-   *   field_note   Product-level field observation (blank included field), not a variant finding.
+   *   field_note   Blank product field or changed fields on an exact match.
    */
   function compare(prevInput, propInput, options) {
     var set = settings(options);
@@ -497,7 +504,7 @@ pebble-mug,Pebble Mug,Title,Default Title,,,,,PM-1,10.00,
         return;
       }
       fieldNotes(prev, prop, pp, qp, set, push);
-      compareProduct(pp, qp, set, push);
+      compareProduct(pp, qp, set, push, prev.columns, prop.columns);
     });
 
     prop.order.forEach(function (h) {
@@ -537,7 +544,7 @@ pebble-mug,Pebble Mug,Title,Default Title,,,,,PM-1,10.00,
   // Blank product-level field in an included column, on the product's first row.
   function fieldNotes(prev, prop, pp, qp, set, push) {
     if (set.overwrite === 'off') return;
-    var skip = ['handle', 'opt1name', 'opt1value', 'opt2name', 'opt2value', 'opt3name', 'opt3value', 'sku', 'price'].map(function (k) { return prop.columns[k]; });
+    var skip = ['handle', 'opt1name', 'opt1value', 'opt2name', 'opt2value', 'opt3name', 'opt3value'].concat(fieldKeys).map(function (k) { return prop.columns[k]; });
     prop.header.forEach(function (name, j) {
       if (skip.indexOf(j) >= 0 || /^variant /i.test(name)) return;
       var pj = prev.header.indexOf(name);
@@ -550,7 +557,7 @@ pebble-mug,Pebble Mug,Title,Default Title,,,,,PM-1,10.00,
     });
   }
 
-  function compareProduct(pp, qp, set, push) {
+  function compareProduct(pp, qp, set, push, before, after) {
     var h = pp.handle;
     var nPrev = optionCount(pp), nProp = optionCount(qp);
     var prevNames = pp.names.slice(0, nPrev), propNames = qp.names.slice(0, nProp);
@@ -589,7 +596,18 @@ pebble-mug,Pebble Mug,Title,Default Title,,,,,PM-1,10.00,
     var used = new Set(), absent = [];
     pp.variants.forEach(function (v) {
       var hit = Q[key(v)];
-      if (hit) { used.add(hit); push({ kind: 'matched', handle: h }); }
+      if (hit) {
+        used.add(hit);
+        push({ kind: 'matched', handle: h });
+        var changed = fieldKeys.filter(function (k) {
+          return before[k] !== undefined && after[k] !== undefined &&
+            v.fields[before[k]] !== hit.fields[after[k]];
+        }).map(function (k) { return variantFields[k]; });
+        if (changed.length) push({ kind: 'field_note', reason: 'changed_fields', handle: h,
+          line: hit.line, file: 'Proposed CSV', variant: describe(qp.names, hit.values, n),
+          fields: changed, detail: 'Changed fields: ' + changed.join(', ') +
+            '. Compare with previous export line ' + v.line + '.' });
+      }
       else absent.push(v);
     });
     var unmatched = qp.variants.filter(function (x) { return !used.has(x); });
@@ -618,10 +636,7 @@ pebble-mug,Pebble Mug,Title,Default Title,,,,,PM-1,10.00,
     rest.forEach(function (r) {
       var where = title + ' (' + h + ') had ' + r.base.variant + ' in your previous export (line ' + r.v.line + '). That combination is absent from the proposed file.';
       var kind = 'difference', reason, tail;
-      if (added.length) {
-        reason = 'possible_replacement';
-        tail = ' The proposed file also adds ' + added.map(function (x) { return describe(qp.names, x.values, n) + ' (line ' + x.line + ')'; }).join(', ') + ' under this handle, so this could be an edit or a removal plus an addition. Review both rows.';
-      } else if (set.overwrite === 'off') {
+      if (set.overwrite === 'off') {
         reason = 'overwrite_off';
         tail = ' With overwrite off, Shopify skips products whose handle already exists, so this is a file difference only.';
       } else if (set.overwrite === 'unknown') {
@@ -634,6 +649,7 @@ pebble-mug,Pebble Mug,Title,Default Title,,,,,PM-1,10.00,
         kind = 'missing';
         tail = ' If you meant to keep it, check the row before importing. These files cannot tell us whether Shopify will remove it.';
       }
+      if (added.length) tail += ' Review the added combinations under this handle too.';
       var f = Object.assign({ kind: kind, detail: where + tail + (r.v.sku && !blank(r.v.sku) ? ' SKU: ' + r.v.sku + '.' : '') }, r.base);
       if (reason) f.reason = reason;
       push(f);
@@ -654,7 +670,7 @@ pebble-mug,Pebble Mug,Title,Default Title,,,,,PM-1,10.00,
     no_variant_rows: 'No variant rows in proposed file',
     value_near_match: 'Value differs only by case/spacing',
     possible_edit: 'Same SKU, different values',
-    possible_replacement: 'Possible replacement in same product',
+    changed_fields: 'Changed fields',
     overwrite_off: 'Overwrite off',
     overwrite_unknown: 'Overwrite setting not known',
     coverage_partial: 'Coverage partial or not known',
@@ -777,10 +793,10 @@ pebble-mug,Pebble Mug,Title,Default Title,,,,,PM-1,10.00,
     ['caution', 'Option1 caution', 'Combination comparison stopped.'],
     ['missing', 'Check before importing', 'A previous combination is absent from a complete product in the proposed file, with overwrite on.'],
     ['held', 'Held for review', 'Nothing under these products is counted as matched, absent or added.'],
-    ['difference', 'Differences (information)', 'Absent combinations that the settings or a possible replacement keep out of the check list.'],
+    ['difference', 'Differences (information)', 'Absent combinations that the settings keep out of the check list.'],
     ['not_in_file', 'Products not in the proposed file', 'Listed separately. Not counted as variant differences.'],
     ['added', 'Added in the proposed CSV', 'For information.'],
-    ['field_note', 'Field notes', 'Product-level fields, not variants.']
+    ['field_note', 'Field notes', 'Blank product fields and changed fields on matched variants.']
   ];
 
   function run() {
